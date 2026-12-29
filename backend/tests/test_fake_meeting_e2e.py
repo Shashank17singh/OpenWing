@@ -22,7 +22,9 @@ def test_fake_meeting_end_to_end(monkeypatch):
         ]
     )
     monkeypatch.setattr(
-        server.state.transcriber, "transcribe", lambda audio: next(utterances, "")
+        server.state.transcriber,
+        "transcribe",
+        lambda audio, language="en": next(utterances, ""),
     )
 
     # Fake LLM: primary Groq hits 429 rate limit, fallback Ollama answers; also handles screenshot

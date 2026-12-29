@@ -41,3 +41,12 @@ def test_auth_token_blocks_unauthorized_requests(monkeypatch):
             ).status_code
             == 200
         )
+
+
+def test_parse_pdf_rejects_invalid_data(monkeypatch):
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    with TestClient(app) as client:
+        res = client.post("/context/parse-pdf", json={"pdf_base64": "bm90LWEtcGRm"})
+        assert res.status_code == 200
+        body = res.json()
+        assert body["ok"] is False

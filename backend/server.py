@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import logging
 import os
 import secrets
@@ -34,6 +36,10 @@ logger = logging.getLogger("openwing.server")
 class AnswerRequest(BaseModel):
     question: str = ""
     image_base64: str = ""
+
+
+class PdfParseRequest(BaseModel):
+    pdf_base64: str
 
 
 class AppState:
@@ -73,7 +79,10 @@ async def _transcription_worker() -> None:
         speaker, audio_16k = await state.segment_queue.get()
         try:
             text = await loop.run_in_executor(
-                None, state.transcriber.transcribe, audio_16k
+                None,
+                state.transcriber.transcribe,
+                audio_16k,
+                state.config.whisper_language,
             )
             if not text:
                 continue
@@ -288,6 +297,23 @@ async def warmup_stt(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
     try:
         await loop.run_in_executor(None, state.transcriber.warmup)
         return {"ok": True, "model": state.transcriber.model_name}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@app.post("/context/parse-pdf", dependencies=[Depends(require_token)])
+async def parse_resume_pdf(req: PdfParseRequest) -> Dict[str, Any]:
+    try:
+        raw_b64 = req.pdf_base64.split(",", 1)[-1]
+        pdf_bytes = base64.b64decode(raw_b64)
+        if len(pdf_bytes) > 8 * 1024 * 1024:
+            return {"ok": False, "error": "PDF exceeds 8 MB limit."}
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(pdf_bytes))
+        pages = [page.extract_text() or "" for page in reader.pages]
+        text = "\n\n".join(p.strip() for p in pages if p.strip())
+        return {"ok": True, "text": text}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

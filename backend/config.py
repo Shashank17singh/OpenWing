@@ -34,6 +34,7 @@ class AppConfig(BaseModel):
     # Speech-to-Text (faster-whisper)
     whisper_model: str = "base.en"
     whisper_device: str = "auto"
+    whisper_language: str = "en"
 
     # LLM Engine
     llm_provider: LLMProvider = "ollama"

@@ -9,6 +9,7 @@ __pycache__/
 node_modules/
 app/dist/
 app/dist-electron/
+app/release/
 
 # Environment & logs
 .env
