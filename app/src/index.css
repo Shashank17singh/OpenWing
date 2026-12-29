@@ -238,11 +238,13 @@ button.icon-btn:hover {
   flex: 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  grid-template-rows: minmax(0, 1fr);
   min-height: 0;
 }
 
 .main-grid.hud-single {
   grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .live-caption-bar {
