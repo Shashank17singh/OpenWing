@@ -73,6 +73,7 @@ export const App: React.FC = () => {
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
   const [opacity, setOpacity] = useState(0.92);
   const [showTranscript, setShowTranscript] = useState(false);
+  const [showControls, setShowControls] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showContext, setShowContext] = useState(false);
@@ -385,64 +386,83 @@ export const App: React.FC = () => {
             className={listening ? "danger" : "primary"}
             disabled={!connected}
             onClick={toggleListening}
+            title="Start or stop listening (Ctrl+Shift+M)"
           >
-            {listening ? <MicOff size={15} /> : <Mic size={15} />}
-            {listening ? "Stop Listening" : "Start Listening"}
+            {listening ? <MicOff size={14} /> : <Mic size={14} />}
+            {listening ? "Stop" : "Listen"}
           </button>
 
           <button
             type="button"
             disabled={!connected}
             onClick={() => triggerAnswer()}
+            title="Answer now (Ctrl+Shift+Space)"
           >
-            <Sparkles size={15} />
-            Answer Now
+            <Sparkles size={14} />
+            Answer
           </button>
 
           <button
             type="button"
             disabled={!connected}
             onClick={() => solveScreen()}
-            title="Capture screen and solve coding/visual problem (Ctrl+Shift+X)"
+            title="Capture screen and solve problem (Ctrl+Shift+X)"
           >
-            <Camera size={15} />
-            Solve Screen
-          </button>
-
-          <button type="button" disabled={!connected} onClick={clearAll}>
-            <Trash2 size={15} />
-            Clear
-          </button>
-
-          <button
-            type="button"
-            disabled={transcript.length === 0 && answers.length === 0}
-            onClick={exportSessionMarkdown}
-            title="Export transcript & answers as Markdown"
-          >
-            <Download size={15} />
-            Export
+            <Camera size={14} />
+            Solve
           </button>
         </div>
 
         <div className="toolbar-group">
-          <button type="button" onClick={() => setShowApiKeys(true)}>
-            <KeyRound size={15} />
-            API Keys
-          </button>
-          <button type="button" onClick={() => setShowContext(true)}>
-            <FileText size={15} />
-            Resume &amp; JD
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={!connected}
+            onClick={clearAll}
+            title="Clear transcript & answers"
+            aria-label="Clear"
+          >
+            <Trash2 size={14} />
           </button>
           <button
             type="button"
+            className="icon-btn"
+            disabled={transcript.length === 0 && answers.length === 0}
+            onClick={exportSessionMarkdown}
+            title="Export session (.md)"
+            aria-label="Export session"
+          >
+            <Download size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setShowApiKeys(true)}
+            title="API Keys (BYOK)"
+            aria-label="API Keys"
+          >
+            <KeyRound size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setShowContext(true)}
+            title="Resume & Job Description"
+            aria-label="Resume and Job Description"
+          >
+            <FileText size={14} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
             onClick={() => {
               refreshDevices();
               setShowSettings(true);
             }}
+            title="Settings"
+            aria-label="Settings"
           >
-            <Settings size={15} />
-            Settings
+            <Settings size={14} />
           </button>
         </div>
       </div>
@@ -459,18 +479,6 @@ export const App: React.FC = () => {
       <div className="status-strip" aria-label="Feature states">
         <button
           type="button"
-          className={`status-pill ${stealth ? "on" : "off"}`}
-          onClick={() => {
-            const next = !stealth;
-            setStealth(next);
-            window.openwing?.setStealth(next);
-          }}
-          title="Toggle screen-share stealth mode (Ctrl+Shift+S)"
-        >
-          Stealth: {stealth ? "ON" : "OFF"}
-        </button>
-        <button
-          type="button"
           className={`status-pill ${config.auto_answer ? "on" : "off"}`}
           onClick={() =>
             syncConfigToBackend({ ...config, auto_answer: !config.auto_answer }).catch(
@@ -479,58 +487,82 @@ export const App: React.FC = () => {
           }
           title="Toggle automatic answering when interviewer finishes speaking"
         >
-          Auto-Answer: {config.auto_answer ? "ON" : "OFF"}
+          Auto: {config.auto_answer ? "ON" : "OFF"}
         </button>
-        <button
-          type="button"
-          className={`status-pill ${config.smart_question_filter ? "on" : "off"}`}
-          onClick={() =>
-            syncConfigToBackend({
-              ...config,
-              smart_question_filter: !config.smart_question_filter,
-            }).catch(() => {})
-          }
-          title="Toggle ignoring brief interviewer filler"
-        >
-          Smart Filter: {config.smart_question_filter ? "ON" : "OFF"}
-        </button>
-        <button
-          type="button"
-          className={`status-pill ${config.auto_fallback ? "on" : "off"}`}
-          onClick={() =>
-            syncConfigToBackend({ ...config, auto_fallback: !config.auto_fallback }).catch(
-              () => {}
-            )
-          }
-          title="Toggle automatic fallback to backup LLM"
-        >
-          Fallback ({config.fallback_provider || "none"}):{" "}
-          {config.auto_fallback ? "ON" : "OFF"}
-        </button>
-        <button
-          type="button"
-          className={`status-pill ${clickThrough ? "on" : "off"}`}
-          onClick={() => {
-            const next = !clickThrough;
-            setClickThrough(next);
-            window.openwing?.setClickThrough(next);
-          }}
-          title="Toggle click-through mode so mouse clicks pass to windows behind (Ctrl+Shift+T)"
-        >
-          Click-Through: {clickThrough ? "ON" : "OFF"}
-        </button>
-        <span className="status-pill neutral">
-          Audio: {config.audio_source}
-        </span>
         <button
           type="button"
           className={`status-pill ${showTranscript ? "on" : "neutral"}`}
           onClick={() => setShowTranscript((v) => !v)}
           title="Expand or collapse full transcript history"
         >
-          Transcript ({transcript.length}): {showTranscript ? "Expanded" : "Compact"}
+          Transcript ({transcript.length})
+        </button>
+        <button
+          type="button"
+          className={`status-pill ${showControls ? "on" : "neutral"}`}
+          onClick={() => setShowControls((v) => !v)}
+          title="Show/hide all feature toggles and hotkeys"
+        >
+          {showControls ? "Controls ▴" : "Controls ▾"}
         </button>
       </div>
+
+      {showControls && (
+        <div className="status-strip controls-drawer">
+          <button
+            type="button"
+            className={`status-pill ${stealth ? "on" : "off"}`}
+            onClick={() => {
+              const next = !stealth;
+              setStealth(next);
+              window.openwing?.setStealth(next);
+            }}
+            title="Toggle screen-share stealth mode (Ctrl+Shift+S)"
+          >
+            Stealth: {stealth ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className={`status-pill ${config.smart_question_filter ? "on" : "off"}`}
+            onClick={() =>
+              syncConfigToBackend({
+                ...config,
+                smart_question_filter: !config.smart_question_filter,
+              }).catch(() => {})
+            }
+            title="Toggle ignoring brief interviewer filler"
+          >
+            Filter: {config.smart_question_filter ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className={`status-pill ${config.auto_fallback ? "on" : "off"}`}
+            onClick={() =>
+              syncConfigToBackend({ ...config, auto_fallback: !config.auto_fallback }).catch(
+                () => {}
+              )
+            }
+            title="Toggle automatic fallback to backup LLM"
+          >
+            Fallback: {config.auto_fallback ? "ON" : "OFF"}
+          </button>
+          <button
+            type="button"
+            className={`status-pill ${clickThrough ? "on" : "off"}`}
+            onClick={() => {
+              const next = !clickThrough;
+              setClickThrough(next);
+              window.openwing?.setClickThrough(next);
+            }}
+            title="Toggle click-through mode (Ctrl+Shift+T)"
+          >
+            Click-Through: {clickThrough ? "ON" : "OFF"}
+          </button>
+          <span className="status-pill neutral">
+            Audio: {config.audio_source}
+          </span>
+        </div>
+      )}
 
       {!showTranscript && (
         <div className="live-caption-bar" title="Latest heard speech">
@@ -626,26 +658,28 @@ export const App: React.FC = () => {
         </div>
       </div>
 
-      <div className="hotkey-bar">
-        <span>
-          <kbd>Ctrl+Shift+M</kbd> Listen
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+Space</kbd> Answer Now
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+X</kbd> Solve Screen
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+S</kbd> Toggle Stealth
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+H</kbd> Hide/Show
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+T</kbd> Click-Through
-        </span>
-      </div>
+      {showControls && (
+        <div className="hotkey-bar">
+          <span>
+            <kbd>Ctrl+Shift+M</kbd> Listen
+          </span>
+          <span>
+            <kbd>Ctrl+Shift+Space</kbd> Answer
+          </span>
+          <span>
+            <kbd>Ctrl+Shift+X</kbd> Solve
+          </span>
+          <span>
+            <kbd>Ctrl+Shift+S</kbd> Stealth
+          </span>
+          <span>
+            <kbd>Ctrl+Shift+H</kbd> Hide
+          </span>
+          <span>
+            <kbd>Ctrl+Shift+T</kbd> Click-Through
+          </span>
+        </div>
+      )}
 
       {showSettings && (
         <SettingsModal
