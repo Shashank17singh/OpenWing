@@ -5,9 +5,11 @@ import {
   EyeOff,
   FileText,
   KeyRound,
+  MessageSquare,
   Mic,
   MicOff,
   Minus,
+  MoreHorizontal,
   Send,
   Settings,
   Sparkles,
@@ -339,109 +341,51 @@ export const App: React.FC = () => {
     setManualPrompt("");
   };
 
+  const lastInterviewerQuestion = [...transcript]
+    .reverse()
+    .find((t) => t.speaker === "Interviewer")?.text;
+
   return (
     <div className="app-shell">
       <div className="titlebar">
         <div className="titlebar-left">
-          <Sparkles size={16} className="accent-icon" aria-hidden="true" />
-          <strong>OpenWing</strong>
-          <span className={`badge ${listening ? "live" : ""}`}>
-            {!connected ? "Connecting..." : listening ? "Listening: ON" : "Listening: OFF"}
-          </span>
           <span
-            className={`badge ${stealth ? "stealth" : "off"}`}
-            title="Screen-share protection (Ctrl+Shift+S)"
-          >
-            <EyeOff size={11} aria-hidden="true" />
-            {stealth ? "Stealth: ON" : "Stealth: OFF"}
-          </span>
+            className={`status-dot ${
+              listening ? "live" : connected ? "ready" : "offline"
+            }`}
+            title={
+              !connected ? "Connecting..." : listening ? "Listening" : "Ready"
+            }
+          />
+          <strong className="brand-title">OpenWing</strong>
+          {stealth && (
+            <EyeOff
+              size={13}
+              className="accent-icon"
+              title="Stealth Mode ON (hidden from screen share)"
+              aria-label="Stealth Mode ON"
+            />
+          )}
         </div>
 
         <div className="titlebar-actions">
           <button
             type="button"
-            className="icon-btn"
-            onClick={() => window.openwing?.minimizeWindow()}
-            title="Minimize"
-            aria-label="Minimize window"
+            className={`icon-btn ${showTranscript ? "active-icon" : ""}`}
+            onClick={() => setShowTranscript((v) => !v)}
+            title="Toggle Transcript"
+            aria-label="Toggle Transcript"
           >
-            <Minus size={15} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => window.openwing?.closeWindow()}
-            title="Close"
-            aria-label="Close window"
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className="toolbar">
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className={listening ? "danger" : "primary"}
-            disabled={!connected}
-            onClick={toggleListening}
-            title="Start or stop listening (Ctrl+Shift+M)"
-          >
-            {listening ? <MicOff size={14} /> : <Mic size={14} />}
-            {listening ? "Stop" : "Listen"}
-          </button>
-
-          <button
-            type="button"
-            disabled={!connected}
-            onClick={() => triggerAnswer()}
-            title="Answer now (Ctrl+Shift+Space)"
-          >
-            <Sparkles size={14} />
-            Answer
-          </button>
-
-          <button
-            type="button"
-            disabled={!connected}
-            onClick={() => solveScreen()}
-            title="Capture screen and solve problem (Ctrl+Shift+X)"
-          >
-            <Camera size={14} />
-            Solve
-          </button>
-        </div>
-
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!connected}
-            onClick={clearAll}
-            title="Clear transcript & answers"
-            aria-label="Clear"
-          >
-            <Trash2 size={14} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={transcript.length === 0 && answers.length === 0}
-            onClick={exportSessionMarkdown}
-            title="Export session (.md)"
-            aria-label="Export session"
-          >
-            <Download size={14} />
+            <MessageSquare size={14} aria-hidden="true" />
           </button>
           <button
             type="button"
             className="icon-btn"
             onClick={() => setShowApiKeys(true)}
-            title="API Keys (BYOK)"
+            title="API Keys"
             aria-label="API Keys"
           >
-            <KeyRound size={14} />
+            <KeyRound size={14} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -450,7 +394,16 @@ export const App: React.FC = () => {
             title="Resume & Job Description"
             aria-label="Resume and Job Description"
           >
-            <FileText size={14} />
+            <FileText size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className={`icon-btn ${showControls ? "active-icon" : ""}`}
+            onClick={() => setShowControls((v) => !v)}
+            title="Quick Controls & Export"
+            aria-label="Quick Controls"
+          >
+            <MoreHorizontal size={14} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -462,7 +415,25 @@ export const App: React.FC = () => {
             title="Settings"
             aria-label="Settings"
           >
-            <Settings size={14} />
+            <Settings size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => window.openwing?.minimizeWindow()}
+            title="Minimize"
+            aria-label="Minimize window"
+          >
+            <Minus size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => window.openwing?.closeWindow()}
+            title="Close"
+            aria-label="Close window"
+          >
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -476,39 +447,19 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className="status-strip" aria-label="Feature states">
-        <button
-          type="button"
-          className={`status-pill ${config.auto_answer ? "on" : "off"}`}
-          onClick={() =>
-            syncConfigToBackend({ ...config, auto_answer: !config.auto_answer }).catch(
-              () => {}
-            )
-          }
-          title="Toggle automatic answering when interviewer finishes speaking"
-        >
-          Auto: {config.auto_answer ? "ON" : "OFF"}
-        </button>
-        <button
-          type="button"
-          className={`status-pill ${showTranscript ? "on" : "neutral"}`}
-          onClick={() => setShowTranscript((v) => !v)}
-          title="Expand or collapse full transcript history"
-        >
-          Transcript ({transcript.length})
-        </button>
-        <button
-          type="button"
-          className={`status-pill ${showControls ? "on" : "neutral"}`}
-          onClick={() => setShowControls((v) => !v)}
-          title="Show/hide all feature toggles and hotkeys"
-        >
-          {showControls ? "Controls ▴" : "Controls ▾"}
-        </button>
-      </div>
-
       {showControls && (
         <div className="status-strip controls-drawer">
+          <button
+            type="button"
+            className={`status-pill ${config.auto_answer ? "on" : "off"}`}
+            onClick={() =>
+              syncConfigToBackend({ ...config, auto_answer: !config.auto_answer }).catch(
+                () => {}
+              )
+            }
+          >
+            Auto: {config.auto_answer ? "ON" : "OFF"}
+          </button>
           <button
             type="button"
             className={`status-pill ${stealth ? "on" : "off"}`}
@@ -517,34 +468,8 @@ export const App: React.FC = () => {
               setStealth(next);
               window.openwing?.setStealth(next);
             }}
-            title="Toggle screen-share stealth mode (Ctrl+Shift+S)"
           >
             Stealth: {stealth ? "ON" : "OFF"}
-          </button>
-          <button
-            type="button"
-            className={`status-pill ${config.smart_question_filter ? "on" : "off"}`}
-            onClick={() =>
-              syncConfigToBackend({
-                ...config,
-                smart_question_filter: !config.smart_question_filter,
-              }).catch(() => {})
-            }
-            title="Toggle ignoring brief interviewer filler"
-          >
-            Filter: {config.smart_question_filter ? "ON" : "OFF"}
-          </button>
-          <button
-            type="button"
-            className={`status-pill ${config.auto_fallback ? "on" : "off"}`}
-            onClick={() =>
-              syncConfigToBackend({ ...config, auto_fallback: !config.auto_fallback }).catch(
-                () => {}
-              )
-            }
-            title="Toggle automatic fallback to backup LLM"
-          >
-            Fallback: {config.auto_fallback ? "ON" : "OFF"}
           </button>
           <button
             type="button"
@@ -554,28 +479,32 @@ export const App: React.FC = () => {
               setClickThrough(next);
               window.openwing?.setClickThrough(next);
             }}
-            title="Toggle click-through mode (Ctrl+Shift+T)"
           >
             Click-Through: {clickThrough ? "ON" : "OFF"}
           </button>
-          <span className="status-pill neutral">
-            Audio: {config.audio_source}
-          </span>
+          <button
+            type="button"
+            className="status-pill neutral"
+            disabled={!connected}
+            onClick={clearAll}
+          >
+            <Trash2 size={11} /> Clear
+          </button>
+          <button
+            type="button"
+            className="status-pill neutral"
+            disabled={transcript.length === 0 && answers.length === 0}
+            onClick={exportSessionMarkdown}
+          >
+            <Download size={11} /> Export
+          </button>
         </div>
       )}
 
-      {!showTranscript && (
-        <div className="live-caption-bar" title="Latest heard speech">
-          <span className="caption-label">
-            {transcript.length > 0
-              ? `${transcript[transcript.length - 1].speaker}:`
-              : "Caption:"}
-          </span>
-          <span className="caption-text">
-            {transcript.length > 0
-              ? transcript[transcript.length - 1].text
-              : "Waiting for speech..."}
-          </span>
+      {!showTranscript && lastInterviewerQuestion && (
+        <div className="live-caption-bar" title={lastInterviewerQuestion}>
+          <span className="caption-label">Q:</span>
+          <span className="caption-text">{lastInterviewerQuestion}</span>
         </div>
       )}
 
@@ -583,13 +512,13 @@ export const App: React.FC = () => {
         {showTranscript && (
           <div className="pane">
             <div className="pane-header">
-              <span>Live Transcript</span>
+              <span>Transcript</span>
               <span>{config.audio_source}</span>
             </div>
             <div className="scroll-area">
               {transcript.length === 0 ? (
                 <div className="empty-state">
-                  Click <strong>Start Listening</strong> to capture system audio or mic speech in real time.
+                  Listening for speech...
                 </div>
               ) : (
                 transcript.map((item) => (
@@ -619,16 +548,13 @@ export const App: React.FC = () => {
         )}
 
         <div className="pane">
-          <div className="pane-header">
-            <span>AI Copilot Answers</span>
-            <span>
-              {config.llm_provider} ({config.llm_model})
-            </span>
-          </div>
           <div className="scroll-area" aria-live="polite">
             {answers.length === 0 ? (
               <div className="empty-state">
-                Suggested answers will stream here automatically when the interviewer asks a question, or press <strong>Answer Now</strong>.
+                <p>
+                  Click <strong>Listen</strong> to answer questions automatically, or{" "}
+                  <strong>Solve</strong> to read your screen.
+                </p>
               </div>
             ) : (
               answers.map((ans) => (
@@ -644,15 +570,39 @@ export const App: React.FC = () => {
           </div>
 
           <form className="prompt-bar" onSubmit={handleManualSubmit}>
+            <button
+              type="button"
+              className={listening ? "danger" : "primary"}
+              disabled={!connected}
+              onClick={toggleListening}
+              title="Start / Stop listening (Ctrl+Shift+M)"
+            >
+              {listening ? <MicOff size={14} /> : <Mic size={14} />}
+              {listening ? "Stop" : "Listen"}
+            </button>
+            <button
+              type="button"
+              disabled={!connected}
+              onClick={() => solveScreen()}
+              title="Solve screen (Ctrl+Shift+X)"
+            >
+              <Camera size={14} />
+              Solve
+            </button>
             <input
               value={manualPrompt}
               onChange={(e) => setManualPrompt(e.target.value)}
-              placeholder="Ask a follow-up or paste a coding question..."
+              placeholder="Ask or follow up..."
               disabled={!connected}
             />
-            <button type="submit" className="primary" disabled={!connected}>
-              <Send size={14} />
-              Ask
+            <button
+              type="submit"
+              className="icon-btn"
+              disabled={!connected}
+              title="Send / Answer Now (Ctrl+Shift+Space)"
+              aria-label="Send"
+            >
+              {manualPrompt.trim() ? <Send size={14} /> : <Sparkles size={14} />}
             </button>
           </form>
         </div>

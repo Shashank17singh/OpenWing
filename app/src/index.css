@@ -62,11 +62,36 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 44px;
-  padding: 0 14px;
+  height: 38px;
+  padding: 0 10px;
   background: var(--bg-chrome);
   border-bottom: 1px solid var(--border);
   user-select: none;
+}
+
+.brand-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--text-muted);
+}
+
+.status-dot.live {
+  background: var(--success);
+}
+
+.status-dot.ready {
+  background: var(--accent);
+}
+
+.active-icon {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .titlebar-left {
