@@ -89,7 +89,7 @@ function createWindow(): void {
     height: 640,
     minWidth: 340,
     minHeight: 320,
-    icon: path.join(__dirname, "..", "build", "openwing-wing-v2.ico"),
+    icon: path.join(__dirname, "..", "build", "openwing-wing-v4.ico"),
     frame: false,
     transparent: false,
     opacity: 0.94,

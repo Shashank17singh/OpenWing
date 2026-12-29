@@ -23,6 +23,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { ContextModal } from "./components/ContextModal";
 import { ApiKeysModal } from "./components/ApiKeysModal";
 import { MarkdownAnswer } from "./components/MarkdownAnswer";
+import logoUrl from "../build/icon.png";
 
 const API_BASE = "http://127.0.0.1:8765";
 const WS_URL = "ws://127.0.0.1:8765/ws";
@@ -365,30 +366,14 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <div className="titlebar">
         <div className="titlebar-left">
-          <svg
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill="none"
+          <img
+            src={logoUrl}
+            width={18}
+            height={18}
+            alt=""
             className={`wing-logo ${listening ? "live" : ""}`}
             aria-hidden="true"
-          >
-            <path
-              d="M21 4C15.5 4.5 10.5 7.5 7.5 12.5C5.5 15.8 4 19 3 21C6.5 19.5 10 18 13.5 16C17.8 13.5 20.5 9 21 4Z"
-              fill="currentColor"
-              fillOpacity="0.22"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M9.5 14.5C12 12 15.5 9.5 19.5 7.5"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-            />
-          </svg>
+          />
           <strong className="brand-title">OpenWing</strong>
           {listening && <span className="badge live">Live</span>}
           {stealth && (
