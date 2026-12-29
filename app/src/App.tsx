@@ -25,6 +25,16 @@ import { ApiKeysModal } from "./components/ApiKeysModal";
 import { MarkdownAnswer } from "./components/MarkdownAnswer";
 import logoUrl from "../build/icon.png";
 
+const PROVIDER_LABELS: Record<string, string> = {
+  ollama: "Ollama",
+  groq: "Groq",
+  gemini: "Gemini",
+  openai: "OpenAI",
+  anthropic: "Anthropic Claude",
+  openrouter: "OpenRouter",
+  openai_compatible: "OpenAI-Compatible",
+};
+
 const API_BASE = "http://127.0.0.1:8765";
 const WS_URL = "ws://127.0.0.1:8765/ws";
 const STORAGE_KEY = "openwing_config_v1";
@@ -362,6 +372,13 @@ export const App: React.FC = () => {
     .reverse()
     .find((t) => t.speaker === "Interviewer")?.text;
 
+  const audioSourceLabel =
+    config.audio_source === "loopback"
+      ? "Loopback"
+      : config.audio_source === "mic"
+        ? "Mic"
+        : "Both";
+
   return (
     <div className="app-shell">
       <div className="titlebar">
@@ -500,6 +517,7 @@ export const App: React.FC = () => {
               setStealth(next);
               window.openwing?.setStealth(next);
             }}
+            title="Toggle Stealth Mode (Ctrl+Shift+S)"
           >
             Stealth: {stealth ? "ON" : "OFF"}
           </button>
@@ -511,9 +529,13 @@ export const App: React.FC = () => {
               setClickThrough(next);
               window.openwing?.setClickThrough(next);
             }}
+            title="Toggle Click-Through Mode (Ctrl+Shift+T)"
           >
             Click-Through: {clickThrough ? "ON" : "OFF"}
           </button>
+          <span className="status-pill neutral">
+            Audio: {audioSourceLabel}
+          </span>
           <button
             type="button"
             className="status-pill neutral"
@@ -545,13 +567,7 @@ export const App: React.FC = () => {
           <div className="pane">
             <div className="pane-header">
               <span>Transcript</span>
-              <span>
-                {config.audio_source === "loopback"
-                  ? "Loopback"
-                  : config.audio_source === "mic"
-                    ? "Mic"
-                    : "Both"}
-              </span>
+              <span>{audioSourceLabel}</span>
             </div>
             <div className="scroll-area">
               {transcript.length === 0 ? (
@@ -602,7 +618,7 @@ export const App: React.FC = () => {
                   <span><kbd>Ctrl+Shift+H</kbd> Hide / Show</span>
                 </div>
                 <p className="muted-note">
-                  {config.llm_provider} ({config.llm_model}) · Stealth{" "}
+                  {PROVIDER_LABELS[config.llm_provider] || config.llm_provider} ({config.llm_model}) · Stealth{" "}
                   {stealth ? "ON" : "OFF"}
                 </p>
               </div>

@@ -176,7 +176,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setDraft({ ...draft, whisper_language: e.target.value })}
             >
               <option value="en">English (en)</option>
-              <option value="auto">Auto-detect (use multilingual model)</option>
+              <option value="auto">Auto-detect (Multilingual model)</option>
               <option value="hi">Hindi (hi)</option>
               <option value="es">Spanish (es)</option>
               <option value="fr">French (fr)</option>
@@ -198,7 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })
                 }
               >
-                <option value="">Auto-detect default loopback</option>
+                <option value="">Auto-detect Default Loopback</option>
                 {loopbackDevices.map((d) => (
                   <option key={d.index} value={d.index}>
                     {d.name} ({d.sample_rate} Hz)
@@ -220,7 +220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })
                 }
               >
-                <option value="">Auto-detect default mic</option>
+                <option value="">Auto-detect Default Microphone</option>
                 {micDevices.map((d) => (
                   <option key={d.index} value={d.index}>
                     {d.name} ({d.sample_rate} Hz)
@@ -334,7 +334,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setDraft({ ...draft, auto_answer: e.target.checked })}
             />
             <label htmlFor="auto-answer">
-              Auto-generate answer when interviewer finishes speaking
+              Auto-generate answer when the interviewer finishes speaking
             </label>
           </div>
 
@@ -348,7 +348,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }
             />
             <label htmlFor="smart-filter">
-              Ignore brief filler (&ldquo;okay&rdquo;, &ldquo;sounds good&rdquo;) so current answer stays visible
+              Ignore brief filler (&ldquo;Okay&rdquo;, &ldquo;Sounds good&rdquo;) so the current answer stays visible
             </label>
           </div>
 
@@ -408,7 +408,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => onChangeStealth(e.target.checked)}
             />
             <label htmlFor="stealth-mode">
-              Stealth Mode (hide window from screen share / capture)
+              Stealth Mode (Hide window from screen share / capture)
             </label>
           </div>
 
@@ -419,7 +419,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               checked={alwaysOnTop}
               onChange={(e) => onChangeAlwaysOnTop(e.target.checked)}
             />
-            <label htmlFor="always-on-top">Always on top of other windows</label>
+            <label htmlFor="always-on-top">Always on Top of Other Windows</label>
           </div>
 
           <div className="field">

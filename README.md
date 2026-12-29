@@ -115,7 +115,7 @@ OpenWing/
 
 ### Option 1: Direct Desktop Installer (Recommended)
 
-Download the latest Windows installer (`OpenWing-Setup-*.exe`) from [GitHub Releases](https://github.com/Shashank17singh/OpenWing/releases/latest) and run it — no Python, Node.js, or `git clone` required. The installer adds **OpenWing** to your Desktop and Start Menu automatically.
+Download the latest Windows installer (`OpenWing-Setup.exe`) from [GitHub Releases](https://github.com/Shashank17singh/OpenWing/releases/latest) and run it (no Python, Node.js, or `git clone` required). The installer adds **OpenWing** to your Desktop and Start Menu automatically.
 
 ### Option 2: Build from Source
 
