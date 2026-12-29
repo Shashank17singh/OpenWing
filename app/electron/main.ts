@@ -1,0 +1,205 @@
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen } from "electron";
+import { ChildProcess, spawn } from "child_process";
+import crypto from "crypto";
+import path from "path";
+import fs from "fs";
+
+let mainWindow: BrowserWindow | null = null;
+let backendProcess: ChildProcess | null = null;
+let stealthEnabled = true;
+const sessionToken = crypto.randomBytes(24).toString("hex");
+
+function resolvePythonExecutable(): string {
+  if (process.env.OPENWING_PYTHON) {
+    return process.env.OPENWING_PYTHON;
+  }
+  const backendDir = path.resolve(__dirname, "..", "..", "backend");
+  const winVenv = path.join(backendDir, ".venv", "Scripts", "python.exe");
+  const unixVenv = path.join(backendDir, ".venv", "bin", "python");
+
+  if (process.platform === "win32" && fs.existsSync(winVenv)) {
+    return winVenv;
+  }
+  if (fs.existsSync(unixVenv)) {
+    return unixVenv;
+  }
+  return process.platform === "win32" ? "python" : "python3";
+}
+
+function startBackend(): void {
+  const backendDir = path.resolve(__dirname, "..", "..", "backend");
+  const serverScript = path.join(backendDir, "server.py");
+  if (!fs.existsSync(serverScript)) {
+    console.warn("Backend server.py not found at:", serverScript);
+    return;
+  }
+
+  const pythonExe = resolvePythonExecutable();
+  backendProcess = spawn(pythonExe, [serverScript], {
+    cwd: backendDir,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: {
+      ...process.env,
+      OPENWING_TOKEN: sessionToken,
+    },
+  });
+
+  backendProcess.stdout?.on("data", (data) => {
+    console.log(`[backend] ${data.toString().trim()}`);
+  });
+  backendProcess.stderr?.on("data", (data) => {
+    console.error(`[backend] ${data.toString().trim()}`);
+  });
+  backendProcess.on("exit", (code) => {
+    console.log(`Backend exited with code ${code}`);
+    backendProcess = null;
+  });
+}
+
+function stopBackend(): void {
+  if (backendProcess) {
+    backendProcess.kill();
+    backendProcess = null;
+  }
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 960,
+    height: 680,
+    minWidth: 640,
+    minHeight: 460,
+    frame: false,
+    transparent: false,
+    backgroundColor: "#0b0f17",
+    alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  // Hide from screen share / capture by default (Windows & macOS)
+  mainWindow.setContentProtection(stealthEnabled);
+
+  const devUrl = process.env.VITE_DEV_SERVER_URL || "http://localhost:5173";
+  if (!app.isPackaged && process.env.NODE_ENV !== "production") {
+    mainWindow.loadURL(devUrl).catch(() => {
+      mainWindow?.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+    });
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  }
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+function registerShortcuts(): void {
+  globalShortcut.register("CommandOrControl+Shift+H", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isVisible()) {
+      mainWindow.hide();
+    } else {
+      mainWindow.showInactive();
+    }
+  });
+
+  globalShortcut.register("CommandOrControl+Shift+S", () => {
+    if (!mainWindow) return;
+    stealthEnabled = !stealthEnabled;
+    mainWindow.setContentProtection(stealthEnabled);
+    mainWindow.webContents.send("openwing:shortcut", {
+      action: "stealth-toggled",
+      stealth: stealthEnabled,
+    });
+  });
+
+  globalShortcut.register("CommandOrControl+Shift+Space", () => {
+    mainWindow?.webContents.send("openwing:shortcut", {
+      action: "trigger-answer",
+    });
+  });
+
+  globalShortcut.register("CommandOrControl+Shift+M", () => {
+    mainWindow?.webContents.send("openwing:shortcut", {
+      action: "toggle-listening",
+    });
+  });
+
+  globalShortcut.register("CommandOrControl+Shift+X", () => {
+    mainWindow?.webContents.send("openwing:shortcut", {
+      action: "solve-screen",
+    });
+  });
+}
+
+ipcMain.handle("openwing:get-auth-token", () => {
+  return sessionToken;
+});
+
+ipcMain.handle("openwing:capture-screen", async () => {
+  const primary = screen.getPrimaryDisplay();
+  const width = Math.min(1920, primary.size.width || 1920);
+  const height = Math.min(1080, primary.size.height || 1080);
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: { width, height },
+  });
+  if (!sources.length) {
+    throw new Error("No screen source available to capture.");
+  }
+  const pngBuffer = sources[0].thumbnail.toPNG();
+  return pngBuffer.toString("base64");
+});
+
+ipcMain.handle("openwing:set-stealth", (_event, enabled: boolean) => {
+  stealthEnabled = Boolean(enabled);
+  mainWindow?.setContentProtection(stealthEnabled);
+  return stealthEnabled;
+});
+
+ipcMain.handle("openwing:set-always-on-top", (_event, enabled: boolean) => {
+  mainWindow?.setAlwaysOnTop(Boolean(enabled));
+  return Boolean(enabled);
+});
+
+ipcMain.handle("openwing:set-opacity", (_event, opacity: number) => {
+  const clamped = Math.min(1, Math.max(0.35, Number(opacity) || 1));
+  mainWindow?.setOpacity(clamped);
+  return clamped;
+});
+
+ipcMain.handle("openwing:window-minimize", () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle("openwing:window-close", () => {
+  mainWindow?.close();
+});
+
+app.whenReady().then(() => {
+  startBackend();
+  createWindow();
+  registerShortcuts();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      createWindow();
+    }
+  });
+});
+
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  stopBackend();
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});

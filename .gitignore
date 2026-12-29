@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+
+# Node / Electron
+node_modules/
+app/dist/
+app/dist-electron/
+
+# Environment & logs
+.env
+.env.*
+*.log

@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable, List, Optional
+
+import numpy as np
+
+logger = logging.getLogger("openwing.audio")
+
+TARGET_SAMPLE_RATE = 16000
+
+
+@dataclass
+class AudioDeviceInfo:
+    index: int
+    name: str
+    is_loopback: bool
+    channels: int
+    sample_rate: int
+
+
+def resample_to_16k_mono(
+    audio: np.ndarray, orig_sr: int, channels: int = 1
+) -> np.ndarray:
+    """Convert interleaved or multi-channel float32 audio to 16 kHz mono."""
+    if audio.size == 0:
+        return np.array([], dtype=np.float32)
+
+    data = np.asarray(audio, dtype=np.float32)
+    if channels > 1:
+        if data.ndim == 1:
+            frames = len(data) // channels
+            data = data[: frames * channels].reshape(frames, channels)
+        data = data.mean(axis=1)
+    elif data.ndim > 1:
+        data = data.mean(axis=1)
+
+    if orig_sr == TARGET_SAMPLE_RATE:
+        return data.astype(np.float32, copy=False)
+
+    duration = len(data) / float(orig_sr)
+    target_len = max(1, int(round(duration * TARGET_SAMPLE_RATE)))
+    old_idx = np.linspace(0.0, len(data) - 1, num=len(data), dtype=np.float64)
+    new_idx = np.linspace(0.0, len(data) - 1, num=target_len, dtype=np.float64)
+    return np.interp(new_idx, old_idx, data).astype(np.float32)
+
+
+class SpeechSegmenter:
+    """Energy-based VAD that segments 16 kHz mono PCM frames into utterances."""
+
+    def __init__(
+        self,
+        sample_rate: int = TARGET_SAMPLE_RATE,
+        vad_threshold: float = 0.012,
+        silence_duration_ms: int = 900,
+        min_speech_ms: int = 450,
+        max_chunk_seconds: float = 18.0,
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.vad_threshold = vad_threshold
+        self.silence_samples = int(sample_rate * silence_duration_ms / 1000)
+        self.min_speech_samples = int(sample_rate * min_speech_ms / 1000)
+        self.max_samples = int(sample_rate * max_chunk_seconds)
+
+        self._buffer: List[np.ndarray] = []
+        self._buffered_samples = 0
+        self._speech_samples = 0
+        self._trailing_silence = 0
+        self._in_speech = False
+
+    def push(self, chunk: np.ndarray) -> Optional[np.ndarray]:
+        """Push a 16 kHz mono float32 chunk; returns a completed utterance or None."""
+        if chunk.size == 0:
+            return None
+
+        rms = float(np.sqrt(np.mean(np.square(chunk, dtype=np.float32))))
+        is_voiced = rms >= self.vad_threshold
+
+        if is_voiced:
+            self._in_speech = True
+            self._trailing_silence = 0
+            self._speech_samples += len(chunk)
+            self._buffer.append(chunk)
+            self._buffered_samples += len(chunk)
+        elif self._in_speech:
+            self._trailing_silence += len(chunk)
+            self._buffer.append(chunk)
+            self._buffered_samples += len(chunk)
+
+            if self._trailing_silence >= self.silence_samples:
+                return self._flush()
+        else:
+            return None
+
+        if self._buffered_samples >= self.max_samples:
+            return self._flush()
+
+        return None
+
+    def flush(self) -> Optional[np.ndarray]:
+        """Force-flush any buffered speech."""
+        if not self._in_speech:
+            return None
+        return self._flush()
+
+    def _flush(self) -> Optional[np.ndarray]:
+        if not self._buffer:
+            self._reset()
+            return None
+
+        if self._speech_samples < self.min_speech_samples:
+            self._reset()
+            return None
+
+        audio = np.concatenate(self._buffer).astype(np.float32, copy=False)
+        self._reset()
+        return audio
+
+    def _reset(self) -> None:
+        self._buffer.clear()
+        self._buffered_samples = 0
+        self._speech_samples = 0
+        self._trailing_silence = 0
+        self._in_speech = False
+
+
+def list_audio_devices() -> List[AudioDeviceInfo]:
+    """List available loopback (system audio) and microphone devices."""
+    devices: List[AudioDeviceInfo] = []
+
+    if sys.platform == "win32":
+        try:
+            import pyaudiowpatch as pyaudio  # type: ignore
+
+            pa = pyaudio.PyAudio()
+            try:
+                wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
+                wasapi_idx = wasapi_info["index"]
+                for i in range(pa.get_device_count()):
+                    dev = pa.get_device_info_by_index(i)
+                    if dev.get("hostApi") != wasapi_idx:
+                        continue
+                    max_in = int(dev.get("maxInputChannels", 0))
+                    is_loopback = bool(dev.get("isLoopbackDevice", False))
+                    if max_in > 0:
+                        devices.append(
+                            AudioDeviceInfo(
+                                index=int(dev["index"]),
+                                name=str(dev["name"]),
+                                is_loopback=is_loopback,
+                                channels=max_in,
+                                sample_rate=int(dev.get("defaultSampleRate", 48000)),
+                            )
+                        )
+            finally:
+                pa.terminate()
+            if devices:
+                return devices
+        except Exception as exc:
+            logger.warning("pyaudiowpatch enumeration failed, falling back: %s", exc)
+
+    try:
+        import sounddevice as sd  # type: ignore
+
+        for idx, dev in enumerate(sd.query_devices()):
+            max_in = int(dev.get("max_input_channels", 0))
+            if max_in > 0:
+                devices.append(
+                    AudioDeviceInfo(
+                        index=idx,
+                        name=str(dev["name"]),
+                        is_loopback=False,
+                        channels=max_in,
+                        sample_rate=int(dev.get("default_samplerate", 16000)),
+                    )
+                )
+    except Exception as exc:
+        logger.warning("sounddevice enumeration failed: %s", exc)
+
+    return devices
+
+
+class AudioCaptureService:
+    """Manages background audio capture streams and emits segmented utterances."""
+
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        on_segment: Callable[[str, np.ndarray], None],
+    ) -> None:
+        self._loop = loop
+        self._on_segment = on_segment
+        self._stop_event = threading.Event()
+        self._threads: List[threading.Thread] = []
+        self.running = False
+
+    def start(
+        self,
+        source: str,
+        loopback_device_index: Optional[int],
+        mic_device_index: Optional[int],
+        vad_threshold: float,
+        silence_duration_ms: int,
+        min_speech_ms: int,
+        max_chunk_seconds: float,
+    ) -> None:
+        self.stop()
+        self._stop_event.clear()
+        self.running = True
+
+        devices = list_audio_devices()
+
+        if source in ("loopback", "both"):
+            dev = self._resolve_device(devices, loopback_device_index, want_loopback=True)
+            if dev is None:
+                raise RuntimeError(
+                    "No system audio loopback device found. On Windows, ensure an active playback device exists."
+                )
+            t = threading.Thread(
+                target=self._capture_loop,
+                args=(
+                    dev,
+                    "Interviewer",
+                    vad_threshold,
+                    silence_duration_ms,
+                    min_speech_ms,
+                    max_chunk_seconds,
+                ),
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
+
+        if source in ("mic", "both"):
+            dev = self._resolve_device(devices, mic_device_index, want_loopback=False)
+            if dev is None:
+                raise RuntimeError("No microphone input device found.")
+            t = threading.Thread(
+                target=self._capture_loop,
+                args=(
+                    dev,
+                    "You",
+                    vad_threshold,
+                    silence_duration_ms,
+                    min_speech_ms,
+                    max_chunk_seconds,
+                ),
+                daemon=True,
+            )
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        for t in self._threads:
+            t.join(timeout=1.5)
+        self._threads.clear()
+        self.running = False
+
+    @staticmethod
+    def _resolve_device(
+        devices: List[AudioDeviceInfo],
+        preferred_index: Optional[int],
+        want_loopback: bool,
+    ) -> Optional[AudioDeviceInfo]:
+        if preferred_index is not None:
+            for d in devices:
+                if d.index == preferred_index:
+                    return d
+        for d in devices:
+            if d.is_loopback == want_loopback:
+                return d
+        return devices[0] if devices and not want_loopback else None
+
+    def _capture_loop(
+        self,
+        dev: AudioDeviceInfo,
+        speaker: str,
+        vad_threshold: float,
+        silence_duration_ms: int,
+        min_speech_ms: int,
+        max_chunk_seconds: float,
+    ) -> None:
+        segmenter = SpeechSegmenter(
+            vad_threshold=vad_threshold,
+            silence_duration_ms=silence_duration_ms,
+            min_speech_ms=min_speech_ms,
+            max_chunk_seconds=max_chunk_seconds,
+        )
+
+        if sys.platform == "win32":
+            try:
+                self._capture_pyaudiowpatch(dev, speaker, segmenter)
+                return
+            except Exception as exc:
+                logger.warning("WASAPI capture failed for %s: %s", dev.name, exc)
+
+        self._capture_sounddevice(dev, speaker, segmenter)
+
+    def _capture_pyaudiowpatch(
+        self,
+        dev: AudioDeviceInfo,
+        speaker: str,
+        segmenter: SpeechSegmenter,
+    ) -> None:
+        import pyaudiowpatch as pyaudio  # type: ignore
+
+        pa = pyaudio.PyAudio()
+        frames_per_buffer = max(512, int(dev.sample_rate * 0.06))
+        stream = pa.open(
+            format=pyaudio.paFloat32,
+            channels=dev.channels,
+            rate=dev.sample_rate,
+            input=True,
+            input_device_index=dev.index,
+            frames_per_buffer=frames_per_buffer,
+        )
+        try:
+            while not self._stop_event.is_set():
+                raw = stream.read(frames_per_buffer, exception_on_overflow=False)
+                pcm = np.frombuffer(raw, dtype=np.float32)
+                mono_16k = resample_to_16k_mono(pcm, dev.sample_rate, dev.channels)
+                segment = segmenter.push(mono_16k)
+                if segment is not None:
+                    self._loop.call_soon_threadsafe(self._on_segment, speaker, segment)
+        finally:
+            remaining = segmenter.flush()
+            if remaining is not None:
+                self._loop.call_soon_threadsafe(self._on_segment, speaker, remaining)
+            stream.stop_stream()
+            stream.close()
+            pa.terminate()
+
+    def _capture_sounddevice(
+        self,
+        dev: AudioDeviceInfo,
+        speaker: str,
+        segmenter: SpeechSegmenter,
+    ) -> None:
+        import sounddevice as sd  # type: ignore
+
+        blocksize = max(512, int(dev.sample_rate * 0.06))
+
+        def callback(indata, frames, time_info, status):
+            if self._stop_event.is_set():
+                return
+            mono_16k = resample_to_16k_mono(
+                indata.copy(), dev.sample_rate, dev.channels
+            )
+            segment = segmenter.push(mono_16k)
+            if segment is not None:
+                self._loop.call_soon_threadsafe(self._on_segment, speaker, segment)
+
+        with sd.InputStream(
+            device=dev.index,
+            channels=dev.channels,
+            samplerate=dev.sample_rate,
+            dtype="float32",
+            blocksize=blocksize,
+            callback=callback,
+        ):
+            while not self._stop_event.is_set():
+                time.sleep(0.1)
