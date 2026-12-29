@@ -47,6 +47,15 @@ const PROVIDERS: Array<{
     hint: "Uses your OpenAI API key",
   },
   {
+    id: "anthropic",
+    label: "Anthropic Claude",
+    defaultModel: "claude-sonnet-4-20250514",
+    defaultBaseUrl: "",
+    needsKey: true,
+    placeholder: "sk-ant-...",
+    hint: "Get a key at console.anthropic.com",
+  },
+  {
     id: "openrouter",
     label: "OpenRouter",
     defaultModel: "meta-llama/llama-3.3-70b-instruct:free",

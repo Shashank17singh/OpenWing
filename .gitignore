@@ -10,6 +10,7 @@ node_modules/
 app/dist/
 app/dist-electron/
 app/release/
+app/bundled-backend/
 
 # Environment & logs
 .env

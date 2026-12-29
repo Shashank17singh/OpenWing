@@ -126,6 +126,11 @@ async def stream_answer(
             config, api_key, messages, timeout_s, image_base64
         ):
             yield chunk
+    elif provider == "anthropic":
+        async for chunk in _stream_anthropic(
+            config, api_key, messages, timeout_s, image_base64
+        ):
+            yield chunk
     elif provider in ("groq", "openai", "openrouter", "openai_compatible"):
         if provider in _OPENAI_COMPAT_BASE_URLS:
             if not api_key:
@@ -358,5 +363,71 @@ async def _stream_gemini(
                     parts = candidates[0].get("content", {}).get("parts") or []
                     for part in parts:
                         text = part.get("text", "")
+                        if text:
+                            yield text
+
+
+async def _stream_anthropic(
+    config: AppConfig,
+    api_key: str,
+    messages: List[Dict[str, str]],
+    timeout_s: float,
+    image_base64: str = "",
+) -> AsyncIterator[str]:
+    if not api_key:
+        raise RuntimeError(
+            "No API key configured for Anthropic Claude. Add your key in API Keys or Settings."
+        )
+
+    model = config.llm_model or "claude-sonnet-4-20250514"
+    url = "https://api.anthropic.com/v1/messages"
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+
+    system_text = messages[0]["content"]
+    user_text = messages[1]["content"]
+    content: object = user_text
+    if image_base64:
+        content = [
+            {
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": image_base64,
+                },
+            },
+            {"type": "text", "text": user_text},
+        ]
+
+    payload = {
+        "model": model,
+        "max_tokens": 1024,
+        "system": system_text,
+        "messages": [{"role": "user", "content": content}],
+        "stream": True,
+    }
+
+    async with httpx.AsyncClient(timeout=timeout_s) as client:
+        async with client.stream("POST", url, headers=headers, json=payload) as resp:
+            if resp.status_code >= 400:
+                body = await resp.aread()
+                raise RuntimeError(
+                    f"Anthropic API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
+                )
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data:"):
+                    continue
+                raw = line[len("data:") :].strip()
+                if not raw:
+                    continue
+                data = json.loads(raw)
+                if data.get("type") == "content_block_delta":
+                    delta = data.get("delta") or {}
+                    if delta.get("type") == "text_delta":
+                        text = delta.get("text", "")
                         if text:
                             yield text

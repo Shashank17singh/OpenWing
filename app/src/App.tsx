@@ -5,9 +5,11 @@ import {
   EyeOff,
   FileText,
   KeyRound,
+  Maximize2,
   MessageSquare,
   Mic,
   MicOff,
+  Minimize2,
   Minus,
   MoreHorizontal,
   Send,
@@ -72,9 +74,10 @@ export const App: React.FC = () => {
 
   const [stealth, setStealth] = useState(true);
   const [clickThrough, setClickThrough] = useState(false);
+  const [hudMode, setHudMode] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
-  const [opacity, setOpacity] = useState(0.92);
-  const [showTranscript, setShowTranscript] = useState(false);
+  const [opacity, setOpacity] = useState(0.94);
+  const [showTranscript, setShowTranscript] = useState(true);
   const [showControls, setShowControls] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
@@ -153,12 +156,6 @@ export const App: React.FC = () => {
         setConnected(true);
         setError(null);
         refreshDevices();
-        // Push latest local config to backend on connect/reconnect
-        fetch(`${API_BASE}/config`, {
-          method: "POST",
-          headers: authHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify(configRef.current),
-        }).catch(() => {});
       };
 
       ws.onmessage = (ev) => {
@@ -167,6 +164,12 @@ export const App: React.FC = () => {
           case "init":
             setListening(Boolean(msg.listening));
             setTranscript(msg.transcript || []);
+            setAnswers(msg.answers || []);
+            if (msg.config) {
+              const merged = { ...DEFAULT_CONFIG, ...msg.config };
+              setConfig(merged);
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+            }
             break;
           case "status":
             setListening(Boolean(msg.listening));
@@ -234,8 +237,19 @@ export const App: React.FC = () => {
   }, []);
 
   const toggleListening = useCallback(() => {
+    const nextListening = !listening;
     sendWs({ type: listening ? "stop" : "start" });
+    if (nextListening) {
+      setHudMode(true);
+      setShowTranscript(false);
+    }
   }, [listening, sendWs]);
+
+  useEffect(() => {
+    const needsLargeWindow = showSettings || showContext || showApiKeys || showTranscript;
+    const targetHud = hudMode && !needsLargeWindow;
+    window.openwing?.setHudMode(targetHud);
+  }, [hudMode, showSettings, showContext, showApiKeys, showTranscript]);
 
   const triggerAnswer = useCallback(
     (question = "") => {
@@ -295,6 +309,8 @@ export const App: React.FC = () => {
       }
       setError(null);
       try {
+        setHudMode(true);
+        setShowTranscript(false);
         const image_base64 = await window.openwing.captureScreen();
         const res = await fetch(`${API_BASE}/answer`, {
           method: "POST",
@@ -349,15 +365,32 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <div className="titlebar">
         <div className="titlebar-left">
-          <span
-            className={`status-dot ${
-              listening ? "live" : connected ? "ready" : "offline"
-            }`}
-            title={
-              !connected ? "Connecting..." : listening ? "Listening" : "Ready"
-            }
-          />
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            className={`wing-logo ${listening ? "live" : ""}`}
+            aria-hidden="true"
+          >
+            <path
+              d="M21 4C15.5 4.5 10.5 7.5 7.5 12.5C5.5 15.8 4 19 3 21C6.5 19.5 10 18 13.5 16C17.8 13.5 20.5 9 21 4Z"
+              fill="currentColor"
+              fillOpacity="0.22"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M9.5 14.5C12 12 15.5 9.5 19.5 7.5"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            />
+          </svg>
           <strong className="brand-title">OpenWing</strong>
+          {listening && <span className="badge live">Live</span>}
           {stealth && (
             <EyeOff
               size={13}
@@ -369,6 +402,20 @@ export const App: React.FC = () => {
         </div>
 
         <div className="titlebar-actions">
+          <button
+            type="button"
+            className={`icon-btn ${hudMode ? "active-icon" : ""}`}
+            onClick={() => {
+              const next = !hudMode;
+              setHudMode(next);
+              setShowTranscript(!next);
+              window.openwing?.setHudMode(next);
+            }}
+            title={hudMode ? "Switch to Full Dashboard (920×640)" : "Switch to Compact Meeting HUD (420×480)"}
+            aria-label="Toggle Compact Meeting HUD"
+          >
+            {hudMode ? <Maximize2 size={14} aria-hidden="true" /> : <Minimize2 size={14} aria-hidden="true" />}
+          </button>
           <button
             type="button"
             className={`icon-btn ${showTranscript ? "active-icon" : ""}`}
@@ -513,7 +560,13 @@ export const App: React.FC = () => {
           <div className="pane">
             <div className="pane-header">
               <span>Transcript</span>
-              <span>{config.audio_source}</span>
+              <span>
+                {config.audio_source === "loopback"
+                  ? "Loopback"
+                  : config.audio_source === "mic"
+                    ? "Mic"
+                    : "Both"}
+              </span>
             </div>
             <div className="scroll-area">
               {transcript.length === 0 ? (
@@ -550,10 +603,22 @@ export const App: React.FC = () => {
         <div className="pane">
           <div className="scroll-area" aria-live="polite">
             {answers.length === 0 ? (
-              <div className="empty-state">
+              <div className="empty-state empty-guide">
                 <p>
                   Click <strong>Listen</strong> to answer questions automatically, or{" "}
                   <strong>Solve</strong> to read your screen.
+                </p>
+                <div className="empty-shortcuts">
+                  <span><kbd>Ctrl+Shift+M</kbd> Listen</span>
+                  <span><kbd>Ctrl+Shift+X</kbd> Solve Screen</span>
+                  <span><kbd>Ctrl+Shift+Space</kbd> Answer</span>
+                  <span><kbd>Ctrl+Shift+S</kbd> Stealth</span>
+                  <span><kbd>Ctrl+Shift+T</kbd> Click-Through</span>
+                  <span><kbd>Ctrl+Shift+H</kbd> Hide / Show</span>
+                </div>
+                <p className="muted-note">
+                  {config.llm_provider} ({config.llm_model}) · Stealth{" "}
+                  {stealth ? "ON" : "OFF"}
                 </p>
               </div>
             ) : (

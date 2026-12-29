@@ -8,6 +8,7 @@ let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
 let stealthEnabled = true;
 let clickThroughEnabled = false;
+let hudModeEnabled = false;
 const sessionToken = crypto.randomBytes(24).toString("hex");
 
 function resolvePythonExecutable(): string {
@@ -33,14 +34,28 @@ function startBackend(): void {
   const backendDir = app.isPackaged
     ? path.join(process.resourcesPath, "backend")
     : path.resolve(__dirname, "..", "..", "backend");
-  const serverScript = path.join(backendDir, "server.py");
-  if (!fs.existsSync(serverScript)) {
-    console.warn("Backend server.py not found at:", serverScript);
-    return;
+
+  const bundledExe = path.join(
+    backendDir,
+    process.platform === "win32" ? "openwing-backend.exe" : "openwing-backend"
+  );
+
+  let cmd: string;
+  let args: string[];
+  if (fs.existsSync(bundledExe)) {
+    cmd = bundledExe;
+    args = [];
+  } else {
+    const serverScript = path.join(backendDir, "server.py");
+    if (!fs.existsSync(serverScript)) {
+      console.warn("Backend server.py not found at:", serverScript);
+      return;
+    }
+    cmd = resolvePythonExecutable();
+    args = [serverScript];
   }
 
-  const pythonExe = resolvePythonExecutable();
-  backendProcess = spawn(pythonExe, [serverScript], {
+  backendProcess = spawn(cmd, args, {
     cwd: backendDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -70,13 +85,14 @@ function stopBackend(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 420,
-    height: 480,
-    minWidth: 320,
-    minHeight: 300,
+    width: 920,
+    height: 640,
+    minWidth: 340,
+    minHeight: 320,
+    icon: path.join(__dirname, "..", "build", "openwing-wing-v2.ico"),
     frame: false,
     transparent: false,
-    opacity: 0.92,
+    opacity: 0.94,
     backgroundColor: "#0b0f17",
     alwaysOnTop: true,
     webPreferences: {
@@ -182,6 +198,18 @@ ipcMain.handle("openwing:set-click-through", (_event, enabled: boolean) => {
   clickThroughEnabled = Boolean(enabled);
   mainWindow?.setIgnoreMouseEvents(clickThroughEnabled, { forward: true });
   return clickThroughEnabled;
+});
+
+ipcMain.handle("openwing:set-hud-mode", (_event, enabled: boolean) => {
+  hudModeEnabled = Boolean(enabled);
+  if (mainWindow) {
+    if (hudModeEnabled) {
+      mainWindow.setSize(420, 480, true);
+    } else {
+      mainWindow.setSize(920, 640, true);
+    }
+  }
+  return hudModeEnabled;
 });
 
 ipcMain.handle("openwing:set-always-on-top", (_event, enabled: boolean) => {

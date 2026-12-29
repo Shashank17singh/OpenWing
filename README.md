@@ -1,6 +1,6 @@
 # OpenWing
 
-A free, open-source desktop interview copilot with local `faster-whisper` speech-to-text, Windows WASAPI system-audio loopback, pluggable BYOK/local LLMs with automatic failover, one-click screen solving, and an OS-protected stealth overlay.
+Local-first desktop AI interview copilot with `faster-whisper` speech-to-text, Windows WASAPI system-audio loopback, pluggable Ollama/BYOK LLMs with automatic failover, one-click screen solving, and an OS-protected stealth overlay.
 
 ![OpenWing System Architecture](OpenWing.jpg)
 
@@ -14,11 +14,9 @@ A free, open-source desktop interview copilot with local `faster-whisper` speech
 
 ## Overview
 
-OpenWing is a lightweight desktop alternative to paid interview copilots like Parakeet AI. Rather than joining calls as a third-party bot or locking features behind credits, OpenWing taps system audio passively on your machine, transcribes speech locally with `faster-whisper`, filters out brief interviewer filler, and streams concise, Markdown-formatted answers into a compact, semi-transparent overlay.
+OpenWing is a lightweight, local-first desktop interview copilot built as an extensible alternative to paid subscription tools. Rather than joining calls as a third-party bot or locking features behind credits, OpenWing taps system audio passively on your machine, transcribes speech locally with `faster-whisper`, filters out brief interviewer filler, and streams concise, Markdown-formatted answers into a compact, semi-transparent overlay.
 
-![OpenWing Meeting HUD](OpenWing-UI.png)
-
-By default, Electron enables `setContentProtection(true)` (`WDA_EXCLUDEFROMCAPTURE` on Windows 10/11 and `NSWindowSharingNone` on macOS) to exclude the overlay from screen shares, and enforces a per-session random token (`OPENWING_TOKEN`) on all local HTTP and WebSocket endpoints.
+By default, Electron enables `setContentProtection(true)` (`WDA_EXCLUDEFROMCAPTURE` on Windows 10/11 and `NSWindowSharingNone` on macOS) to exclude the overlay from screen shares, persists settings and session history locally on your device (`%APPDATA%\OpenWing\` or `~/.openwing/`), and enforces a per-session random token (`OPENWING_TOKEN`) on all local HTTP and WebSocket endpoints.
 
 ---
 
@@ -63,7 +61,7 @@ graph TD
 | **WASAPI System Audio & Mic** | Captures interviewer audio via Windows WASAPI loopback (`pyaudiowpatch`) or microphone (`sounddevice`) without joining calls as a bot |
 | **Local Offline STT** | Runs `faster-whisper` (`tiny.en` to `large-v3-turbo`) with multi-language selection, background warmup, and configurable VAD silence hangover |
 | **Hands-Free Smart Filter** | Automatically answers interviewer questions while ignoring brief filler (*"Okay"*, *"Sounds good"*) so your current answer stays on screen |
-| **BYOK + Auto-Fallback** | Supports **Ollama** (local), **Groq**, **Gemini**, **OpenAI**, **OpenRouter**, and custom OpenAI-compatible endpoints, with automatic failover on `429`/network errors |
+| **BYOK + Auto-Fallback** | Supports **Ollama** (local, with auto-detection), **Groq**, **Gemini**, **OpenAI**, **Anthropic Claude**, **OpenRouter**, and custom OpenAI-compatible endpoints, with automatic failover on `429`/network errors |
 | **One-Click Solve Screen** | Captures the primary display (`Ctrl+Shift+X`) and solves coding or system design problems using vision-capable LLMs |
 | **Stealth & Click-Through HUD** | Compact `420×480` translucent overlay (`0.92` opacity) with `setContentProtection(true)`, `ON/OFF` feature pills, and click-through mode (`Ctrl+Shift+T`) |
 | **Markdown & PDF Support** | Renders answers with fenced code blocks + one-click **Copy**, extracts text from Resume PDFs (`pypdf`), and exports sessions to `.md` |
@@ -115,7 +113,13 @@ OpenWing/
 
 ## Setup and Installation
 
-### Prerequisites
+### Option 1: Direct Desktop Installer (Recommended)
+
+Download the latest Windows installer (`OpenWing-Setup-*.exe`) from [GitHub Releases](https://github.com/Shashank17singh/OpenWing/releases/latest) and run it — no Python, Node.js, or `git clone` required. The installer adds **OpenWing** to your Desktop and Start Menu automatically.
+
+### Option 2: Build from Source
+
+#### Prerequisites
 
 - **Node.js 20+** and `npm`
 - **Python 3.12+** (recommended via [`uv`](https://docs.astral.sh/uv/))

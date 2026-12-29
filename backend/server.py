@@ -24,6 +24,7 @@ from llm_engine import (
     stream_answer_with_fallback,
     test_llm_connection,
 )
+from storage import get_data_dir, load_config, load_session, save_config, save_session
 from transcriber import WhisperTranscriber
 
 logging.basicConfig(
@@ -44,12 +45,14 @@ class PdfParseRequest(BaseModel):
 
 class AppState:
     def __init__(self) -> None:
-        self.config = AppConfig()
+        self.config = load_config()
         self.transcriber = WhisperTranscriber(
             model_name=self.config.whisper_model,
             device=self.config.whisper_device,
         )
-        self.transcript: List[Dict[str, Any]] = []
+        saved_session = load_session()
+        self.transcript: List[Dict[str, Any]] = saved_session["transcript"]
+        self.answers: List[Dict[str, Any]] = saved_session["answers"]
         self.clients: Set[WebSocket] = set()
         self.capture: Optional[AudioCaptureService] = None
         self.segment_queue: Optional[asyncio.Queue] = None
@@ -96,6 +99,7 @@ async def _transcription_worker() -> None:
             state.transcript.append(entry)
             if len(state.transcript) > 200:
                 state.transcript = state.transcript[-200:]
+            save_session(state.transcript, state.answers)
 
             await state.broadcast({"type": "transcript", "entry": entry})
 
@@ -123,6 +127,7 @@ async def trigger_answer(explicit_question: str = "", image_base64: str = "") ->
         def _notify_fallback(notice: str) -> None:
             loop.create_task(state.broadcast({"type": "error", "message": notice}))
 
+        answer_chunks: List[str] = []
         try:
             async for chunk in stream_answer_with_fallback(
                 state.config,
@@ -131,9 +136,21 @@ async def trigger_answer(explicit_question: str = "", image_base64: str = "") ->
                 on_fallback=_notify_fallback,
                 image_base64=image_base64,
             ):
+                answer_chunks.append(chunk)
                 await state.broadcast(
                     {"type": "answer_chunk", "id": answer_id, "chunk": chunk}
                 )
+            if answer_chunks:
+                state.answers.append(
+                    {
+                        "id": answer_id,
+                        "text": "".join(answer_chunks),
+                        "streaming": False,
+                    }
+                )
+                if len(state.answers) > 100:
+                    state.answers = state.answers[-100:]
+                save_session(state.transcript, state.answers)
             await state.broadcast({"type": "answer_done", "id": answer_id})
         except asyncio.CancelledError:
             await state.broadcast({"type": "answer_done", "id": answer_id})
@@ -215,6 +232,7 @@ async def update_config(new_config: AppConfig) -> Dict[str, Any]:
         await stop_listening()
 
     state.config = new_config
+    save_config(new_config)
     state.transcriber.configure(
         model_name=new_config.whisper_model,
         device=new_config.whisper_device,
@@ -272,8 +290,15 @@ async def manual_answer(req: AnswerRequest) -> Dict[str, Any]:
 @app.post("/clear", dependencies=[Depends(require_token)])
 async def clear_transcript() -> Dict[str, Any]:
     state.transcript.clear()
+    state.answers.clear()
+    save_session(state.transcript, state.answers)
     await state.broadcast({"type": "cleared"})
     return {"status": "cleared"}
+
+
+@app.get("/storage/info", dependencies=[Depends(require_token)])
+async def storage_info() -> Dict[str, str]:
+    return {"data_dir": str(get_data_dir())}
 
 
 @app.post("/llm/test", dependencies=[Depends(require_token)])
@@ -284,6 +309,29 @@ async def test_llm(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
         return {"ok": True, "reply": reply}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+@app.get("/llm/ollama-models", dependencies=[Depends(require_token)])
+async def list_ollama_models(base_url: str = "http://localhost:11434") -> Dict[str, Any]:
+    import httpx
+
+    url = f"{base_url.rstrip('/')}/api/tags"
+    try:
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.json()
+            models = [
+                {
+                    "name": m.get("name", ""),
+                    "size_gb": round(float(m.get("size", 0)) / (1024**3), 1),
+                }
+                for m in data.get("models", [])
+                if m.get("name")
+            ]
+            return {"ok": True, "models": models}
+    except Exception as exc:
+        return {"ok": False, "models": [], "error": str(exc)}
 
 
 @app.post("/stt/warmup", dependencies=[Depends(require_token)])
@@ -332,6 +380,8 @@ async def websocket_endpoint(
             "type": "init",
             "listening": state.listening,
             "transcript": state.transcript,
+            "answers": state.answers,
+            "config": state.config.model_dump(),
         }
     )
     try:
