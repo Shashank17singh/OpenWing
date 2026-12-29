@@ -7,13 +7,16 @@ import fs from "fs";
 let mainWindow: BrowserWindow | null = null;
 let backendProcess: ChildProcess | null = null;
 let stealthEnabled = true;
+let clickThroughEnabled = false;
 const sessionToken = crypto.randomBytes(24).toString("hex");
 
 function resolvePythonExecutable(): string {
   if (process.env.OPENWING_PYTHON) {
     return process.env.OPENWING_PYTHON;
   }
-  const backendDir = path.resolve(__dirname, "..", "..", "backend");
+  const backendDir = app.isPackaged
+    ? path.join(process.resourcesPath, "backend")
+    : path.resolve(__dirname, "..", "..", "backend");
   const winVenv = path.join(backendDir, ".venv", "Scripts", "python.exe");
   const unixVenv = path.join(backendDir, ".venv", "bin", "python");
 
@@ -27,7 +30,9 @@ function resolvePythonExecutable(): string {
 }
 
 function startBackend(): void {
-  const backendDir = path.resolve(__dirname, "..", "..", "backend");
+  const backendDir = app.isPackaged
+    ? path.join(process.resourcesPath, "backend")
+    : path.resolve(__dirname, "..", "..", "backend");
   const serverScript = path.join(backendDir, "server.py");
   if (!fs.existsSync(serverScript)) {
     console.warn("Backend server.py not found at:", serverScript);
@@ -65,12 +70,13 @@ function stopBackend(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 960,
-    height: 680,
-    minWidth: 640,
-    minHeight: 460,
+    width: 420,
+    height: 480,
+    minWidth: 320,
+    minHeight: 300,
     frame: false,
     transparent: false,
+    opacity: 0.92,
     backgroundColor: "#0b0f17",
     alwaysOnTop: true,
     webPreferences: {
@@ -135,6 +141,16 @@ function registerShortcuts(): void {
       action: "solve-screen",
     });
   });
+
+  globalShortcut.register("CommandOrControl+Shift+T", () => {
+    if (!mainWindow) return;
+    clickThroughEnabled = !clickThroughEnabled;
+    mainWindow.setIgnoreMouseEvents(clickThroughEnabled, { forward: true });
+    mainWindow.webContents.send("openwing:shortcut", {
+      action: "click-through-toggled",
+      clickThrough: clickThroughEnabled,
+    });
+  });
 }
 
 ipcMain.handle("openwing:get-auth-token", () => {
@@ -160,6 +176,12 @@ ipcMain.handle("openwing:set-stealth", (_event, enabled: boolean) => {
   stealthEnabled = Boolean(enabled);
   mainWindow?.setContentProtection(stealthEnabled);
   return stealthEnabled;
+});
+
+ipcMain.handle("openwing:set-click-through", (_event, enabled: boolean) => {
+  clickThroughEnabled = Boolean(enabled);
+  mainWindow?.setIgnoreMouseEvents(clickThroughEnabled, { forward: true });
+  return clickThroughEnabled;
 });
 
 ipcMain.handle("openwing:set-always-on-top", (_event, enabled: boolean) => {

@@ -145,6 +145,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          <div className="field">
+            <label>Transcription Language</label>
+            <select
+              value={draft.whisper_language}
+              onChange={(e) => setDraft({ ...draft, whisper_language: e.target.value })}
+            >
+              <option value="en">English (en)</option>
+              <option value="auto">Auto-detect (use multilingual model)</option>
+              <option value="hi">Hindi (hi)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+              <option value="de">German (de)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="zh">Chinese (zh)</option>
+            </select>
+          </div>
+
           {(draft.audio_source === "loopback" || draft.audio_source === "both") && (
             <div className="field">
               <label>System Loopback Device</label>

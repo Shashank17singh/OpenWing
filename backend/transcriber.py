@@ -50,11 +50,12 @@ class WhisperTranscriber:
         """Transcribe a 16 kHz mono float32 numpy array to text."""
         if audio_16k.size == 0:
             return ""
+        lang_arg = None if not language or language == "auto" else language
         with self._lock:
             model = self._ensure_model()
             segments, _ = model.transcribe(
                 audio_16k,
-                language=language,
+                language=lang_arg,
                 beam_size=1,
                 vad_filter=True,
             )

@@ -1,8 +1,14 @@
 import { contextBridge, ipcRenderer } from "electron";
 
 export interface ShortcutPayload {
-  action: "stealth-toggled" | "trigger-answer" | "toggle-listening" | "solve-screen";
+  action:
+    | "stealth-toggled"
+    | "trigger-answer"
+    | "toggle-listening"
+    | "solve-screen"
+    | "click-through-toggled";
   stealth?: boolean;
+  clickThrough?: boolean;
 }
 
 contextBridge.exposeInMainWorld("openwing", {
@@ -12,6 +18,8 @@ contextBridge.exposeInMainWorld("openwing", {
     ipcRenderer.invoke("openwing:capture-screen"),
   setStealth: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("openwing:set-stealth", enabled),
+  setClickThrough: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("openwing:set-click-through", enabled),
   setAlwaysOnTop: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("openwing:set-always-on-top", enabled),
   setOpacity: (opacity: number): Promise<number> =>

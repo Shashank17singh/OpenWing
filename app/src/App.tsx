@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Camera,
+  Download,
   EyeOff,
   FileText,
   KeyRound,
@@ -17,6 +18,7 @@ import { AnswerItem, AppConfig, AudioDevice, TranscriptEntry } from "./types";
 import { SettingsModal } from "./components/SettingsModal";
 import { ContextModal } from "./components/ContextModal";
 import { ApiKeysModal } from "./components/ApiKeysModal";
+import { MarkdownAnswer } from "./components/MarkdownAnswer";
 
 const API_BASE = "http://127.0.0.1:8765";
 const WS_URL = "ws://127.0.0.1:8765/ws";
@@ -32,6 +34,7 @@ const DEFAULT_CONFIG: AppConfig = {
   max_chunk_seconds: 18.0,
   whisper_model: "base.en",
   whisper_device: "auto",
+  whisper_language: "en",
   llm_provider: "ollama",
   llm_model: "llama3.2",
   llm_base_url: "http://localhost:11434",
@@ -66,8 +69,10 @@ export const App: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const [stealth, setStealth] = useState(true);
+  const [clickThrough, setClickThrough] = useState(false);
   const [alwaysOnTop, setAlwaysOnTop] = useState(true);
-  const [opacity, setOpacity] = useState(1);
+  const [opacity, setOpacity] = useState(0.92);
+  const [showTranscript, setShowTranscript] = useState(false);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showContext, setShowContext] = useState(false);
@@ -241,6 +246,44 @@ export const App: React.FC = () => {
     sendWs({ type: "clear" });
   }, [sendWs]);
 
+  const exportSessionMarkdown = useCallback(() => {
+    const lines: string[] = [
+      `# OpenWing Interview Session (${new Date().toLocaleString()})`,
+      "",
+      "## Transcript",
+      "",
+    ];
+    if (transcript.length === 0) {
+      lines.push("_No transcript recorded._");
+    } else {
+      for (const t of transcript) {
+        const ts = new Date(t.timestamp * 1000).toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+        lines.push(`- **[${ts}] ${t.speaker}:** ${t.text}`);
+      }
+    }
+    lines.push("", "## AI Copilot Answers", "");
+    if (answers.length === 0) {
+      lines.push("_No answers generated._");
+    } else {
+      answers.forEach((a, idx) => {
+        lines.push(`### Answer ${idx + 1}`, "", a.text || "", "");
+      });
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `openwing-session-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, [transcript, answers]);
+
   const solveScreen = useCallback(
     async (note = "") => {
       if (!window.openwing?.captureScreen) {
@@ -270,6 +313,11 @@ export const App: React.FC = () => {
     return window.openwing.onShortcut((payload) => {
       if (payload.action === "stealth-toggled" && typeof payload.stealth === "boolean") {
         setStealth(payload.stealth);
+      } else if (
+        payload.action === "click-through-toggled" &&
+        typeof payload.clickThrough === "boolean"
+      ) {
+        setClickThrough(payload.clickThrough);
       } else if (payload.action === "trigger-answer") {
         triggerAnswer();
       } else if (payload.action === "toggle-listening") {
@@ -297,14 +345,15 @@ export const App: React.FC = () => {
           <Sparkles size={16} className="accent-icon" aria-hidden="true" />
           <strong>OpenWing</strong>
           <span className={`badge ${listening ? "live" : ""}`}>
-            {!connected ? "Connecting..." : listening ? "Listening" : "Idle"}
+            {!connected ? "Connecting..." : listening ? "Listening: ON" : "Listening: OFF"}
           </span>
-          {stealth && (
-            <span className="badge stealth" title="Hidden from screen share">
-              <EyeOff size={11} aria-hidden="true" />
-              Stealth
-            </span>
-          )}
+          <span
+            className={`badge ${stealth ? "stealth" : "off"}`}
+            title="Screen-share protection (Ctrl+Shift+S)"
+          >
+            <EyeOff size={11} aria-hidden="true" />
+            {stealth ? "Stealth: ON" : "Stealth: OFF"}
+          </span>
         </div>
 
         <div className="titlebar-actions">
@@ -364,6 +413,16 @@ export const App: React.FC = () => {
             <Trash2 size={15} />
             Clear
           </button>
+
+          <button
+            type="button"
+            disabled={transcript.length === 0 && answers.length === 0}
+            onClick={exportSessionMarkdown}
+            title="Export transcript & answers as Markdown"
+          >
+            <Download size={15} />
+            Export
+          </button>
         </div>
 
         <div className="toolbar-group">
@@ -397,42 +456,135 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      <div className="main-grid">
-        <div className="pane">
-          <div className="pane-header">
-            <span>Live Transcript</span>
-            <span>{config.audio_source}</span>
-          </div>
-          <div className="scroll-area">
-            {transcript.length === 0 ? (
-              <div className="empty-state">
-                Click <strong>Start Listening</strong> to capture system audio or mic speech in real time.
-              </div>
-            ) : (
-              transcript.map((item) => (
-                <div
-                  key={item.id}
-                  className={`transcript-item ${
-                    item.speaker === "Interviewer" ? "interviewer" : "you"
-                  }`}
-                >
-                  <div className="transcript-meta">
-                    <strong>{item.speaker}</strong>
-                    <span>
-                      {new Date(item.timestamp * 1000).toLocaleTimeString([], {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                        second: "2-digit",
-                      })}
-                    </span>
-                  </div>
-                  <div>{item.text}</div>
-                </div>
-              ))
-            )}
-            <div ref={transcriptEndRef} />
-          </div>
+      <div className="status-strip" aria-label="Feature states">
+        <button
+          type="button"
+          className={`status-pill ${stealth ? "on" : "off"}`}
+          onClick={() => {
+            const next = !stealth;
+            setStealth(next);
+            window.openwing?.setStealth(next);
+          }}
+          title="Toggle screen-share stealth mode (Ctrl+Shift+S)"
+        >
+          Stealth: {stealth ? "ON" : "OFF"}
+        </button>
+        <button
+          type="button"
+          className={`status-pill ${config.auto_answer ? "on" : "off"}`}
+          onClick={() =>
+            syncConfigToBackend({ ...config, auto_answer: !config.auto_answer }).catch(
+              () => {}
+            )
+          }
+          title="Toggle automatic answering when interviewer finishes speaking"
+        >
+          Auto-Answer: {config.auto_answer ? "ON" : "OFF"}
+        </button>
+        <button
+          type="button"
+          className={`status-pill ${config.smart_question_filter ? "on" : "off"}`}
+          onClick={() =>
+            syncConfigToBackend({
+              ...config,
+              smart_question_filter: !config.smart_question_filter,
+            }).catch(() => {})
+          }
+          title="Toggle ignoring brief interviewer filler"
+        >
+          Smart Filter: {config.smart_question_filter ? "ON" : "OFF"}
+        </button>
+        <button
+          type="button"
+          className={`status-pill ${config.auto_fallback ? "on" : "off"}`}
+          onClick={() =>
+            syncConfigToBackend({ ...config, auto_fallback: !config.auto_fallback }).catch(
+              () => {}
+            )
+          }
+          title="Toggle automatic fallback to backup LLM"
+        >
+          Fallback ({config.fallback_provider || "none"}):{" "}
+          {config.auto_fallback ? "ON" : "OFF"}
+        </button>
+        <button
+          type="button"
+          className={`status-pill ${clickThrough ? "on" : "off"}`}
+          onClick={() => {
+            const next = !clickThrough;
+            setClickThrough(next);
+            window.openwing?.setClickThrough(next);
+          }}
+          title="Toggle click-through mode so mouse clicks pass to windows behind (Ctrl+Shift+T)"
+        >
+          Click-Through: {clickThrough ? "ON" : "OFF"}
+        </button>
+        <span className="status-pill neutral">
+          Audio: {config.audio_source}
+        </span>
+        <button
+          type="button"
+          className={`status-pill ${showTranscript ? "on" : "neutral"}`}
+          onClick={() => setShowTranscript((v) => !v)}
+          title="Expand or collapse full transcript history"
+        >
+          Transcript ({transcript.length}): {showTranscript ? "Expanded" : "Compact"}
+        </button>
+      </div>
+
+      {!showTranscript && (
+        <div className="live-caption-bar" title="Latest heard speech">
+          <span className="caption-label">
+            {transcript.length > 0
+              ? `${transcript[transcript.length - 1].speaker}:`
+              : "Caption:"}
+          </span>
+          <span className="caption-text">
+            {transcript.length > 0
+              ? transcript[transcript.length - 1].text
+              : "Waiting for speech..."}
+          </span>
         </div>
+      )}
+
+      <div className={`main-grid ${showTranscript ? "" : "hud-single"}`}>
+        {showTranscript && (
+          <div className="pane">
+            <div className="pane-header">
+              <span>Live Transcript</span>
+              <span>{config.audio_source}</span>
+            </div>
+            <div className="scroll-area">
+              {transcript.length === 0 ? (
+                <div className="empty-state">
+                  Click <strong>Start Listening</strong> to capture system audio or mic speech in real time.
+                </div>
+              ) : (
+                transcript.map((item) => (
+                  <div
+                    key={item.id}
+                    className={`transcript-item ${
+                      item.speaker === "Interviewer" ? "interviewer" : "you"
+                    }`}
+                  >
+                    <div className="transcript-meta">
+                      <strong>{item.speaker}</strong>
+                      <span>
+                        {new Date(item.timestamp * 1000).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                          second: "2-digit",
+                        })}
+                      </span>
+                    </div>
+                    <div>{item.text}</div>
+                  </div>
+                ))
+              )}
+              <div ref={transcriptEndRef} />
+            </div>
+          </div>
+        )}
 
         <div className="pane">
           <div className="pane-header">
@@ -452,7 +604,7 @@ export const App: React.FC = () => {
                   key={ans.id}
                   className={`answer-card ${ans.streaming ? "streaming" : ""}`}
                 >
-                  {ans.text || "Thinking..."}
+                  {ans.text ? <MarkdownAnswer text={ans.text} /> : "Thinking..."}
                 </div>
               ))
             )}
@@ -490,6 +642,9 @@ export const App: React.FC = () => {
         <span>
           <kbd>Ctrl+Shift+H</kbd> Hide/Show
         </span>
+        <span>
+          <kbd>Ctrl+Shift+T</kbd> Click-Through
+        </span>
       </div>
 
       {showSettings && (
@@ -521,6 +676,8 @@ export const App: React.FC = () => {
       {showContext && (
         <ContextModal
           config={config}
+          apiBase={API_BASE}
+          authToken={authToken}
           onSave={syncConfigToBackend}
           onClose={() => setShowContext(false)}
         />

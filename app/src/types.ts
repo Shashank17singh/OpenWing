@@ -17,6 +17,7 @@ export interface AppConfig {
   max_chunk_seconds: number;
   whisper_model: string;
   whisper_device: string;
+  whisper_language: string;
   llm_provider: LLMProvider;
   llm_model: string;
   llm_base_url: string;
@@ -60,14 +61,21 @@ declare global {
       getAuthToken: () => Promise<string>;
       captureScreen: () => Promise<string>;
       setStealth: (enabled: boolean) => Promise<boolean>;
+      setClickThrough: (enabled: boolean) => Promise<boolean>;
       setAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
       setOpacity: (opacity: number) => Promise<number>;
       minimizeWindow: () => Promise<void>;
       closeWindow: () => Promise<void>;
       onShortcut: (
         callback: (payload: {
-          action: "stealth-toggled" | "trigger-answer" | "toggle-listening" | "solve-screen";
+          action:
+            | "stealth-toggled"
+            | "trigger-answer"
+            | "toggle-listening"
+            | "solve-screen"
+            | "click-through-toggled";
           stealth?: boolean;
+          clickThrough?: boolean;
         }) => void
       ) => () => void;
     };
