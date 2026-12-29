@@ -144,7 +144,7 @@ export const ApiKeysModal: React.FC<ApiKeysModalProps> = ({
       if (data.ok) {
         setTestResult({
           ok: true,
-          message: `Connected (${draft.llm_provider} · ${draft.llm_model})`,
+          message: `Connected (${activeProviderMeta.label} · ${draft.llm_model})`,
         });
       } else {
         setTestResult({
