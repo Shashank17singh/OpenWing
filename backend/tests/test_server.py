@@ -1,6 +1,8 @@
 import server
+from config import AppConfig
 from fastapi.testclient import TestClient
 from server import app
+from storage import load_config, load_session, save_session
 
 
 def test_health_and_config_roundtrip():
@@ -49,3 +51,29 @@ def test_parse_pdf_rejects_invalid_data(monkeypatch):
         assert res.status_code == 200
         body = res.json()
         assert body["ok"] is False
+
+
+def test_config_and_session_persist_to_disk(monkeypatch):
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    with TestClient(app) as client:
+        cfg = AppConfig(
+            llm_provider="gemini",
+            llm_model="gemini-2.5-flash",
+            resume_text="Built distributed systems",
+            api_keys={"gemini": "AIza_local_test"},
+        )
+        res = client.post("/config", json=cfg.model_dump())
+        assert res.status_code == 200
+
+        loaded = load_config()
+        assert loaded.llm_provider == "gemini"
+        assert loaded.resume_text == "Built distributed systems"
+        assert loaded.api_keys["gemini"] == "AIza_local_test"
+
+        save_session(
+            [{"id": "1", "speaker": "Interviewer", "text": "Hello", "timestamp": 1.0}],
+            [{"id": "a1", "text": "Hi there!", "streaming": False}],
+        )
+        session = load_session()
+        assert len(session["transcript"]) == 1
+        assert session["answers"][0]["text"] == "Hi there!"

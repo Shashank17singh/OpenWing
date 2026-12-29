@@ -20,6 +20,8 @@ contextBridge.exposeInMainWorld("openwing", {
     ipcRenderer.invoke("openwing:set-stealth", enabled),
   setClickThrough: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("openwing:set-click-through", enabled),
+  setHudMode: (enabled: boolean): Promise<boolean> =>
+    ipcRenderer.invoke("openwing:set-hud-mode", enabled),
   setAlwaysOnTop: (enabled: boolean): Promise<boolean> =>
     ipcRenderer.invoke("openwing:set-always-on-top", enabled),
   setOpacity: (opacity: number): Promise<number> =>

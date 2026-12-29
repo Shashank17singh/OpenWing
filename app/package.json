@@ -1,7 +1,7 @@
 {
   "name": "openwing",
   "version": "0.1.0",
-  "description": "Free & open-source real-time AI interview copilot (alternative to Parakeet AI)",
+  "description": "Local-first desktop AI interview copilot",
   "license": "MIT",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -39,10 +39,20 @@
       }
     ],
     "win": {
-      "target": "nsis"
+      "target": "nsis",
+      "icon": "build/openwing-wing-v2.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "OpenWing",
+      "include": "build/installer.nsh"
     },
     "mac": {
-      "target": "dmg"
+      "target": "dmg",
+      "icon": "build/icon.png"
     }
   },
   "dependencies": {

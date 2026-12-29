@@ -4,6 +4,7 @@ export type LLMProvider =
   | "groq"
   | "gemini"
   | "openai"
+  | "anthropic"
   | "openrouter"
   | "openai_compatible";
 
@@ -62,6 +63,7 @@ declare global {
       captureScreen: () => Promise<string>;
       setStealth: (enabled: boolean) => Promise<boolean>;
       setClickThrough: (enabled: boolean) => Promise<boolean>;
+      setHudMode: (enabled: boolean) => Promise<boolean>;
       setAlwaysOnTop: (enabled: boolean) => Promise<boolean>;
       setOpacity: (opacity: number) => Promise<number>;
       minimizeWindow: () => Promise<void>;

@@ -22,6 +22,7 @@ const PROVIDER_DEFAULTS: Record<LLMProvider, { model: string; baseUrl: string }>
   groq: { model: "llama-3.3-70b-versatile", baseUrl: "https://api.groq.com/openai/v1" },
   gemini: { model: "gemini-2.5-flash", baseUrl: "" },
   openai: { model: "gpt-4o-mini", baseUrl: "https://api.openai.com/v1" },
+  anthropic: { model: "claude-sonnet-4-20250514", baseUrl: "" },
   openrouter: {
     model: "meta-llama/llama-3.3-70b-instruct:free",
     baseUrl: "https://openrouter.ai/api/v1",
@@ -47,6 +48,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [warming, setWarming] = useState(false);
   const [warmupStatus, setWarmupStatus] = useState<string | null>(null);
+  const [ollamaModels, setOllamaModels] = useState<Array<{ name: string; size_gb: number }>>([]);
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
+
+  const fetchOllamaModels = async () => {
+    setOllamaError(null);
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers["X-OpenWing-Token"] = authToken;
+      const base = encodeURIComponent(draft.llm_base_url || "http://localhost:11434");
+      const res = await fetch(`${apiBase}/llm/ollama-models?base_url=${base}`, { headers });
+      const data = await res.json();
+      if (data.ok) {
+        setOllamaModels(data.models || []);
+        if ((data.models || []).length === 0) {
+          setOllamaError("No Ollama models found locally.");
+        }
+      } else {
+        setOllamaError(data.error || "Could not reach Ollama");
+      }
+    } catch (err) {
+      setOllamaError(err instanceof Error ? err.message : "Backend unreachable");
+    }
+  };
 
   const loopbackDevices = devices.filter((d) => d.is_loopback);
   const micDevices = devices.filter((d) => !d.is_loopback);
@@ -217,6 +241,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <option value="groq">Groq (Free Tier BYOK)</option>
                 <option value="gemini">Google Gemini (Free Tier BYOK)</option>
                 <option value="openai">OpenAI (BYOK)</option>
+                <option value="anthropic">Anthropic Claude (BYOK)</option>
                 <option value="openrouter">OpenRouter (BYOK)</option>
                 <option value="openai_compatible">OpenAI-Compatible (LM Studio / vLLM)</option>
               </select>
@@ -224,11 +249,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div className="field">
               <label>Model Name</label>
-              <input
-                value={draft.llm_model}
-                onChange={(e) => setDraft({ ...draft, llm_model: e.target.value })}
-                placeholder="e.g. llama3.2"
-              />
+              <div style={{ display: "flex", gap: 6 }}>
+                <input
+                  style={{ flex: 1 }}
+                  value={draft.llm_model}
+                  onChange={(e) => setDraft({ ...draft, llm_model: e.target.value })}
+                  placeholder="e.g. llama3.2, qwen2.5:14b"
+                />
+                {draft.llm_provider === "ollama" && (
+                  <button type="button" onClick={fetchOllamaModels}>
+                    Detect
+                  </button>
+                )}
+              </div>
+              {draft.llm_provider === "ollama" && ollamaModels.length > 0 && (
+                <select
+                  value={draft.llm_model}
+                  onChange={(e) => setDraft({ ...draft, llm_model: e.target.value })}
+                >
+                  {ollamaModels.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.name} ({m.size_gb} GB)
+                    </option>
+                  ))}
+                </select>
+              )}
+              {ollamaError && <span className="muted-note">{ollamaError}</span>}
             </div>
           </div>
 
@@ -339,6 +385,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value="gemini">Google Gemini</option>
                   <option value="groq">Groq</option>
                   <option value="openai">OpenAI</option>
+                  <option value="anthropic">Anthropic Claude</option>
                   <option value="openrouter">OpenRouter</option>
                 </select>
               </div>

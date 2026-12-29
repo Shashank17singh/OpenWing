@@ -12,6 +12,7 @@
   --border-strong: rgba(148, 163, 184, 0.35);
   --hover-subtle: rgba(148, 163, 184, 0.12);
   --text: #e2e8f0;
+  --text-strong: #f8fafc;
   --text-muted: #94a3b8;
   --accent: #38bdf8;
   --accent-hover: #7dd3fc;
@@ -43,7 +44,9 @@ body,
   color: var(--text);
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   overflow-x: clip;
   overflow-y: hidden;
 }
@@ -72,21 +75,16 @@ body,
 .brand-title {
   font-size: 13px;
   font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: var(--text-muted);
+.wing-logo {
+  color: var(--accent);
+  flex-shrink: 0;
 }
 
-.status-dot.live {
-  background: var(--success);
-}
-
-.status-dot.ready {
-  background: var(--accent);
+.wing-logo.live {
+  color: var(--success);
 }
 
 .active-icon {
@@ -377,14 +375,30 @@ button.icon-btn:hover {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 12px;
-  padding: 14px;
+  padding: 15px 16px;
+  font-size: 14.5px;
+  line-height: 1.6;
   word-break: break-word;
 }
 
 .markdown-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
+}
+
+.markdown-body strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3 {
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
 }
 
 .markdown-body ul,
@@ -491,8 +505,53 @@ textarea:focus {
   margin: auto;
   text-align: center;
   color: var(--text-muted);
-  max-width: 300px;
-  font-size: 13px;
+  max-width: 400px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.empty-guide {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.empty-guide > p:first-child {
+  color: var(--text);
+  font-size: 14.5px;
+  letter-spacing: -0.01em;
+}
+
+.empty-guide > p:first-child strong {
+  color: var(--text-strong);
+  font-weight: 600;
+}
+
+.empty-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 18px;
+  text-align: left;
+  font-size: 12px;
+  padding: 13px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.empty-shortcuts span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.empty-shortcuts kbd {
+  color: var(--text-strong);
+  font-size: 10.5px;
+  padding: 2px 6px;
 }
 
 .error-banner {

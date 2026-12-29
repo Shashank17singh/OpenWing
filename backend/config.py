@@ -7,13 +7,14 @@ from pydantic import BaseModel, Field
 
 AudioSource = Literal["loopback", "mic", "both"]
 LLMProvider = Literal[
-    "ollama", "groq", "gemini", "openai", "openrouter", "openai_compatible"
+    "ollama", "groq", "gemini", "openai", "anthropic", "openrouter", "openai_compatible"
 ]
 
 _ENV_KEY_MAP: dict[str, tuple[str, ...]] = {
     "groq": ("OPENWING_GROQ_API_KEY", "GROQ_API_KEY"),
     "gemini": ("OPENWING_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "openai": ("OPENWING_OPENAI_API_KEY", "OPENAI_API_KEY"),
+    "anthropic": ("OPENWING_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"),
     "openrouter": ("OPENWING_OPENROUTER_API_KEY", "OPENROUTER_API_KEY"),
     "openai_compatible": ("OPENWING_API_KEY",),
 }
