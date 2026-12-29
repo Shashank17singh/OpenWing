@@ -16,6 +16,8 @@ A free, open-source desktop interview copilot with local `faster-whisper` speech
 
 OpenWing is a lightweight desktop alternative to paid interview copilots like Parakeet AI. Rather than joining calls as a third-party bot or locking features behind credits, OpenWing taps system audio passively on your machine, transcribes speech locally with `faster-whisper`, filters out brief interviewer filler, and streams concise, Markdown-formatted answers into a compact, semi-transparent overlay.
 
+![OpenWing Meeting HUD](OpenWing-UI.png)
+
 By default, Electron enables `setContentProtection(true)` (`WDA_EXCLUDEFROMCAPTURE` on Windows 10/11 and `NSWindowSharingNone` on macOS) to exclude the overlay from screen shares, and enforces a per-session random token (`OPENWING_TOKEN`) on all local HTTP and WebSocket endpoints.
 
 ---
