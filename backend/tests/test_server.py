@@ -1,9 +1,43 @@
+import asyncio
+import runpy
+
+import pytest
+import uvicorn
 from fastapi.testclient import TestClient
 
 import server
 from config import AppConfig
 from server import app
 from storage import load_config, load_session, save_session
+
+
+def test_backend_entry_point_passes_app_directly(monkeypatch):
+    def run(application, **kwargs):
+        assert isinstance(application, type(app))
+
+    monkeypatch.setattr(uvicorn, "run", run)
+    runpy.run_path(server.__file__, run_name="__main__")
+
+
+@pytest.mark.asyncio
+async def test_clear_discards_an_in_progress_answer(monkeypatch):
+    monkeypatch.setattr(server, "state", server.AppState())
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def stream_answer(*args, **kwargs):
+        started.set()
+        await finish.wait()
+        yield "Previous answer"
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream_answer)
+    await server.trigger_answer("Previous question")
+    await asyncio.wait_for(started.wait(), timeout=1)
+    pending = server.state.answer_task
+    await server.clear_transcript()
+    finish.set()
+    await asyncio.gather(pending, return_exceptions=True)
+    assert load_session()["answers"] == []
 
 
 def test_health_and_config_roundtrip():

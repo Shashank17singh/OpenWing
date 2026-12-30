@@ -210,10 +210,8 @@ class AudioCaptureService:
         max_chunk_seconds: float,
     ) -> None:
         self.stop()
-        self._stop_event.clear()
-        self.running = True
-
         devices = list_audio_devices()
+        inputs: List[tuple[AudioDeviceInfo, str]] = []
 
         if source in ("loopback", "both"):
             dev = self._resolve_device(devices, loopback_device_index, want_loopback=True)
@@ -221,39 +219,35 @@ class AudioCaptureService:
                 raise RuntimeError(
                     "No system audio loopback device found. On Windows, ensure an active playback device exists."
                 )
-            t = threading.Thread(
-                target=self._capture_loop,
-                args=(
-                    dev,
-                    "Interviewer",
-                    vad_threshold,
-                    silence_duration_ms,
-                    min_speech_ms,
-                    max_chunk_seconds,
-                ),
-                daemon=True,
-            )
-            t.start()
-            self._threads.append(t)
+            inputs.append((dev, "Interviewer"))
 
         if source in ("mic", "both"):
             dev = self._resolve_device(devices, mic_device_index, want_loopback=False)
             if dev is None:
                 raise RuntimeError("No microphone input device found.")
-            t = threading.Thread(
-                target=self._capture_loop,
-                args=(
-                    dev,
-                    "You",
-                    vad_threshold,
-                    silence_duration_ms,
-                    min_speech_ms,
-                    max_chunk_seconds,
-                ),
-                daemon=True,
-            )
-            t.start()
-            self._threads.append(t)
+            inputs.append((dev, "You"))
+
+        self._stop_event.clear()
+        try:
+            for dev, speaker in inputs:
+                thread = threading.Thread(
+                    target=self._capture_loop,
+                    args=(
+                        dev,
+                        speaker,
+                        vad_threshold,
+                        silence_duration_ms,
+                        min_speech_ms,
+                        max_chunk_seconds,
+                    ),
+                    daemon=True,
+                )
+                thread.start()
+                self._threads.append(thread)
+        except Exception:
+            self.stop()
+            raise
+        self.running = True
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -268,14 +262,10 @@ class AudioCaptureService:
         preferred_index: Optional[int],
         want_loopback: bool,
     ) -> Optional[AudioDeviceInfo]:
-        if preferred_index is not None:
-            for d in devices:
-                if d.index == preferred_index:
-                    return d
         for d in devices:
-            if d.is_loopback == want_loopback:
+            if d.index == preferred_index and d.is_loopback == want_loopback:
                 return d
-        return devices[0] if devices and not want_loopback else None
+        return next((d for d in devices if d.is_loopback == want_loopback), None)
 
     def _capture_loop(
         self,

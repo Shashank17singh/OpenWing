@@ -58,6 +58,7 @@ class AppState:
         self.segment_queue: Optional[asyncio.Queue] = None
         self.worker_task: Optional[asyncio.Task] = None
         self.answer_task: Optional[asyncio.Task] = None
+        self.answer_lock = asyncio.Lock()
         self.listening: bool = False
 
     async def broadcast(self, event: Dict[str, Any]) -> None:
@@ -111,14 +112,17 @@ async def _transcription_worker() -> None:
             await state.broadcast({"type": "error", "message": str(exc)})
 
 
-async def trigger_answer(explicit_question: str = "", image_base64: str = "") -> None:
+async def _cancel_answer() -> None:
     if state.answer_task and not state.answer_task.done():
         state.answer_task.cancel()
         try:
             await state.answer_task
         except asyncio.CancelledError:
             pass
+    state.answer_task = None
 
+
+async def trigger_answer(explicit_question: str = "", image_base64: str = "") -> None:
     async def _run() -> None:
         answer_id = str(uuid.uuid4())[:8]
         await state.broadcast({"type": "answer_start", "id": answer_id})
@@ -160,7 +164,9 @@ async def trigger_answer(explicit_question: str = "", image_base64: str = "") ->
             await state.broadcast({"type": "error", "message": str(exc)})
             await state.broadcast({"type": "answer_done", "id": answer_id})
 
-    state.answer_task = asyncio.create_task(_run())
+    async with state.answer_lock:
+        await _cancel_answer()
+        state.answer_task = asyncio.create_task(_run())
 
 
 @asynccontextmanager
@@ -289,10 +295,12 @@ async def manual_answer(req: AnswerRequest) -> Dict[str, Any]:
 
 @app.post("/clear", dependencies=[Depends(require_token)])
 async def clear_transcript() -> Dict[str, Any]:
-    state.transcript.clear()
-    state.answers.clear()
-    save_session(state.transcript, state.answers)
-    await state.broadcast({"type": "cleared"})
+    async with state.answer_lock:
+        await _cancel_answer()
+        state.transcript.clear()
+        state.answers.clear()
+        save_session(state.transcript, state.answers)
+        await state.broadcast({"type": "cleared"})
     return {"status": "cleared"}
 
 
@@ -405,4 +413,4 @@ async def websocket_endpoint(
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("server:app", host="127.0.0.1", port=8765, reload=False)
+    uvicorn.run(app, host="127.0.0.1", port=8765, reload=False)
