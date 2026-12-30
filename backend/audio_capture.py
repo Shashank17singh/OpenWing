@@ -110,18 +110,19 @@ class SpeechSegmenter:
 
     def _flush(self) -> Optional[np.ndarray]:
         if not self._buffer:
-            self._reset()
+            self.reset()
             return None
 
         if self._speech_samples < self.min_speech_samples:
-            self._reset()
+            self.reset()
             return None
 
         audio = np.concatenate(self._buffer).astype(np.float32, copy=False)
-        self._reset()
+        self.reset()
         return audio
 
-    def _reset(self) -> None:
+    def reset(self) -> None:
+        """Discard speech that has not yet been emitted."""
         self._buffer.clear()
         self._buffered_samples = 0
         self._speech_samples = 0
@@ -198,6 +199,7 @@ class AudioCaptureService:
         self._on_segment = on_segment
         self._on_error = on_error
         self._stop_event = threading.Event()
+        self._capture_generation = 0
         self._threads: List[threading.Thread] = []
         self.running = False
 
@@ -259,6 +261,14 @@ class AudioCaptureService:
         self._threads.clear()
         self.running = False
 
+    def discard_buffered_audio(self) -> None:
+        """Invalidate buffered speech and pending callbacks across capture streams."""
+        self._capture_generation += 1
+
+    def _deliver_segment(self, speaker: str, segment: np.ndarray, generation: int) -> None:
+        if generation == self._capture_generation:
+            self._on_segment(speaker, segment)
+
     @staticmethod
     def _resolve_device(
         devices: List[AudioDeviceInfo],
@@ -286,22 +296,41 @@ class AudioCaptureService:
             min_speech_ms=min_speech_ms,
             max_chunk_seconds=max_chunk_seconds,
         )
+        generation = self._capture_generation
+
+        def emit(segment: Optional[np.ndarray]) -> None:
+            if segment is not None:
+                self._loop.call_soon_threadsafe(
+                    self._deliver_segment, speaker, segment, generation
+                )
+
+        def push(audio: np.ndarray, captured_generation: int) -> None:
+            nonlocal generation
+            if captured_generation != self._capture_generation:
+                return
+            if captured_generation != generation:
+                segmenter.reset()
+                generation = captured_generation
+            emit(segmenter.push(audio))
 
         try:
             if sys.platform == "win32":
                 try:
-                    self._capture_pyaudiowpatch(dev, speaker, segmenter, stop_event)
+                    self._capture_pyaudiowpatch(dev, push, stop_event)
                     return
                 except Exception as exc:
                     logger.warning("WASAPI capture failed for %s: %s", dev.name, exc)
 
             if not stop_event.is_set():
-                self._capture_sounddevice(dev, speaker, segmenter, stop_event)
+                self._capture_sounddevice(dev, push, stop_event)
         except Exception as exc:
             if not stop_event.is_set():
                 message = f"Audio capture failed for {dev.name}: {exc}"
                 logger.error("%s", message)
                 self._loop.call_soon_threadsafe(self._capture_failed, stop_event, message)
+        finally:
+            if generation == self._capture_generation:
+                emit(segmenter.flush())
 
     def _capture_failed(self, stop_event: threading.Event, message: str) -> None:
         if stop_event is not self._stop_event or stop_event.is_set():
@@ -313,43 +342,37 @@ class AudioCaptureService:
     def _capture_pyaudiowpatch(
         self,
         dev: AudioDeviceInfo,
-        speaker: str,
-        segmenter: SpeechSegmenter,
+        on_audio: Callable[[np.ndarray, int], None],
         stop_event: threading.Event,
     ) -> None:
         import pyaudiowpatch as pyaudio  # type: ignore
 
         pa = pyaudio.PyAudio()
         frames_per_buffer = max(512, int(dev.sample_rate * 0.06))
-        stream = pa.open(
-            format=pyaudio.paFloat32,
-            channels=dev.channels,
-            rate=dev.sample_rate,
-            input=True,
-            input_device_index=dev.index,
-            frames_per_buffer=frames_per_buffer,
-        )
         try:
-            while not stop_event.is_set():
-                raw = stream.read(frames_per_buffer, exception_on_overflow=False)
-                pcm = np.frombuffer(raw, dtype=np.float32)
-                mono_16k = resample_to_16k_mono(pcm, dev.sample_rate, dev.channels)
-                segment = segmenter.push(mono_16k)
-                if segment is not None:
-                    self._loop.call_soon_threadsafe(self._on_segment, speaker, segment)
+            stream = pa.open(
+                format=pyaudio.paFloat32,
+                channels=dev.channels,
+                rate=dev.sample_rate,
+                input=True,
+                input_device_index=dev.index,
+                frames_per_buffer=frames_per_buffer,
+            )
+            try:
+                while not stop_event.is_set():
+                    generation = self._capture_generation
+                    raw = stream.read(frames_per_buffer, exception_on_overflow=False)
+                    pcm = np.frombuffer(raw, dtype=np.float32)
+                    on_audio(resample_to_16k_mono(pcm, dev.sample_rate, dev.channels), generation)
+            finally:
+                stream.close()
         finally:
-            remaining = segmenter.flush()
-            if remaining is not None:
-                self._loop.call_soon_threadsafe(self._on_segment, speaker, remaining)
-            stream.stop_stream()
-            stream.close()
             pa.terminate()
 
     def _capture_sounddevice(
         self,
         dev: AudioDeviceInfo,
-        speaker: str,
-        segmenter: SpeechSegmenter,
+        on_audio: Callable[[np.ndarray, int], None],
         stop_event: threading.Event,
     ) -> None:
         import sounddevice as sd  # type: ignore
@@ -357,14 +380,13 @@ class AudioCaptureService:
         blocksize = max(512, int(dev.sample_rate * 0.06))
 
         def callback(indata, frames, time_info, status):
+            generation = self._capture_generation
             if stop_event.is_set():
                 return
             mono_16k = resample_to_16k_mono(
                 indata.copy(), dev.sample_rate, dev.channels
             )
-            segment = segmenter.push(mono_16k)
-            if segment is not None:
-                self._loop.call_soon_threadsafe(self._on_segment, speaker, segment)
+            on_audio(mono_16k, generation)
 
         with sd.InputStream(
             device=dev.index,

@@ -59,6 +59,7 @@ class AppState:
         self.worker_task: Optional[asyncio.Task] = None
         self.answer_task: Optional[asyncio.Task] = None
         self.answer_lock = asyncio.Lock()
+        self.config_lock = asyncio.Lock()
         self.transcript_generation = 0
         self.listening: bool = False
 
@@ -254,21 +255,23 @@ async def get_config() -> AppConfig:
 
 @app.post("/config", dependencies=[Depends(require_token)])
 async def update_config(new_config: AppConfig) -> Dict[str, Any]:
-    was_listening = state.listening
-    if was_listening:
-        await stop_listening()
+    async with state.config_lock:
+        was_listening = state.listening
+        if was_listening:
+            await stop_listening()
 
-    state.config = new_config
-    save_config(new_config)
-    state.transcriber.configure(
-        model_name=new_config.whisper_model,
-        device=new_config.whisper_device,
-    )
+        await asyncio.to_thread(
+            state.transcriber.configure,
+            model_name=new_config.whisper_model,
+            device=new_config.whisper_device,
+        )
+        state.config = new_config
+        save_config(new_config)
 
-    if was_listening:
-        await start_listening()
+        if was_listening:
+            await start_listening()
 
-    return {"status": "updated", "config": state.config.model_dump()}
+        return {"status": "updated", "config": state.config.model_dump()}
 
 
 @app.post("/start", dependencies=[Depends(require_token)])
@@ -319,6 +322,8 @@ async def clear_transcript() -> Dict[str, Any]:
     async with state.answer_lock:
         await _cancel_answer()
         state.transcript_generation += 1
+        if state.capture is not None:
+            state.capture.discard_buffered_audio()
         if state.segment_queue is not None:
             while not state.segment_queue.empty():
                 state.segment_queue.get_nowait()
@@ -369,17 +374,18 @@ async def list_ollama_models(base_url: str = "http://localhost:11434") -> Dict[s
 
 @app.post("/stt/warmup", dependencies=[Depends(require_token)])
 async def warmup_stt(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
-    if cfg is not None:
-        state.transcriber.configure(
-            model_name=cfg.whisper_model,
-            device=cfg.whisper_device,
-        )
-    loop = asyncio.get_running_loop()
-    try:
-        await loop.run_in_executor(None, state.transcriber.warmup)
-        return {"ok": True, "model": state.transcriber.model_name}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+    async with state.config_lock:
+        try:
+            if cfg is not None:
+                await asyncio.to_thread(
+                    state.transcriber.configure,
+                    model_name=cfg.whisper_model,
+                    device=cfg.whisper_device,
+                )
+            await asyncio.to_thread(state.transcriber.warmup)
+            return {"ok": True, "model": state.transcriber.model_name}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
 
 @app.post("/context/parse-pdf", dependencies=[Depends(require_token)])

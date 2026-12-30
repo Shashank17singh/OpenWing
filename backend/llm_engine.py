@@ -166,7 +166,10 @@ async def test_llm_connection(config: AppConfig) -> str:
         chunks.append(chunk)
         if len("".join(chunks)) >= 32:
             break
-    return "".join(chunks).strip() or "OK"
+    reply = "".join(chunks).strip()
+    if not reply:
+        raise RuntimeError("The model returned an empty response.")
+    return reply
 
 
 def _build_fallback_config(config: AppConfig) -> Optional[AppConfig]:
