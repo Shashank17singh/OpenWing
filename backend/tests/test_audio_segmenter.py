@@ -1,5 +1,32 @@
+import asyncio
+
+import audio_capture
 import numpy as np
-from audio_capture import SpeechSegmenter, resample_to_16k_mono
+import pytest
+from audio_capture import (
+    AudioCaptureService,
+    AudioDeviceInfo,
+    SpeechSegmenter,
+    resample_to_16k_mono,
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mic_index", [None, 1])
+async def test_both_requires_a_microphone_before_starting_capture(monkeypatch, mic_index):
+    loopback = AudioDeviceInfo(1, "System audio", True, 2, 48000)
+    monkeypatch.setattr(audio_capture, "list_audio_devices", lambda: [loopback])
+    service = AudioCaptureService(asyncio.get_running_loop(), lambda *_: None)
+    captures = []
+    monkeypatch.setattr(service, "_capture_loop", lambda *args: captures.append(args))
+
+    try:
+        with pytest.raises(RuntimeError, match="No microphone input device"):
+            service.start("both", None, mic_index, 0.01, 500, 200, 5)
+        assert not service.running
+    finally:
+        service.stop()
+    assert captures == []
 
 
 def test_resample_to_16k_mono_stereo_downmix():

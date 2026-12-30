@@ -397,9 +397,10 @@ export const App: React.FC = () => {
             <EyeOff
               size={13}
               className="accent-icon"
-              title="Stealth Mode ON (hidden from screen share)"
               aria-label="Stealth Mode ON"
-            />
+            >
+              <title>Stealth Mode ON (hidden from screen share)</title>
+            </EyeOff>
           )}
         </div>
 
