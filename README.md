@@ -1,6 +1,17 @@
-# OpenWing
+<div align="center">
 
-Local-first desktop AI interview copilot with `faster-whisper` speech-to-text, Windows WASAPI system-audio loopback, pluggable Ollama/BYOK LLMs with automatic failover, one-click screen solving, and an OS-protected stealth overlay.
+# OpenWing - Local-First Desktop AI Interview Copilot
+
+**Local-first desktop AI interview copilot with faster-whisper speech-to-text, WASAPI loopback, pluggable LLMs with failover, and stealth overlay**
+
+![Electron](https://img.shields.io/badge/Electron-Stealth%20Overlay-47848F?style=for-the-badge&logo=electron&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-WebSocket%20Core-009688?style=for-the-badge&logo=fastapi&logoColor=white)
+![Whisper](https://img.shields.io/badge/Whisper-Local%20STT-412991?style=for-the-badge&logo=openai&logoColor=white)
+![Ollama](https://img.shields.io/badge/Ollama-Local%20%2B%20BYOK-000000?style=for-the-badge&logo=ollama&logoColor=white)
+
+</div>
+
+---
 
 ![OpenWing System Architecture](OpenWing.jpg)
 
