@@ -1,16 +1,118 @@
 import asyncio
 import runpy
+import sys
 import threading
+from types import SimpleNamespace
 
 import audio_capture
+import llm_engine
 import numpy as np
 import pytest
+import pytest_asyncio
 import server
 import uvicorn
 from config import AppConfig
 from fastapi.testclient import TestClient
 from server import app
 from storage import load_config, load_session, save_session
+
+
+@pytest_asyncio.fixture
+async def mock_microphone(monkeypatch):
+    ready = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    mic = AudioCaptureTestMicrophone()
+
+    class InputStream:
+        def __init__(self, *, callback, **kwargs):
+            mic.callback = callback
+
+        def __enter__(self):
+            loop.call_soon_threadsafe(ready.set)
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def no_wasapi(*_):
+        raise RuntimeError("Use the simulated sounddevice stream")
+
+    monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(InputStream=InputStream))
+    monkeypatch.setattr(audio_capture.AudioCaptureService, "_capture_pyaudiowpatch", no_wasapi)
+    device = audio_capture.AudioDeviceInfo(0, "Microphone", False, 1, 16000)
+    monkeypatch.setattr(audio_capture, "list_audio_devices", lambda: [device])
+    return mic, ready
+
+
+class AudioCaptureTestMicrophone:
+    def feed(self, amplitude):
+        self.callback(np.full((8000, 1), amplitude, dtype=np.float32), 8000, None, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("clear_before_stop", [False, True])
+async def test_stop_flushes_only_audio_since_clear(monkeypatch, mock_microphone, clear_before_stop):
+    mic, ready = mock_microphone
+    state = server.AppState()
+    state.config = AppConfig(audio_source="mic", silence_duration_ms=300)
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
+    persisted = asyncio.Event()
+
+    async def broadcast(event):
+        if event["type"] == "transcript":
+            persisted.set()
+
+    monkeypatch.setattr(state, "broadcast", broadcast)
+    monkeypatch.setattr(
+        state.transcriber, "transcribe", lambda audio, _: "fresh" if audio.max() > 0.15 else "old"
+    )
+    async with server.lifespan(app):
+        await server.start_listening()
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        if clear_before_stop:
+            mic.feed(0.1)
+            await server.clear_transcript()
+            mic.feed(0.0)
+        mic.feed(0.2)
+        if clear_before_stop:
+            mic.feed(0.0)
+        await server.stop_listening()
+        await asyncio.wait_for(persisted.wait(), timeout=2)
+
+    assert [entry["text"] for entry in load_session()["transcript"]] == ["fresh"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", [server.update_config, server.warmup_stt])
+async def test_model_configuration_keeps_event_loop_responsive(monkeypatch, operation):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    release = threading.Event()
+    observed = []
+    loop = asyncio.get_running_loop()
+
+    def configure(**_):
+        loop.call_soon_threadsafe(release.set)
+        observed.append(release.wait(1))
+
+    monkeypatch.setattr(state.transcriber, "configure", configure)
+    monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
+    await operation(AppConfig())
+    assert observed == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chunks", [[], [" ", "\n"]])
+async def test_connection_check_rejects_empty_output(monkeypatch, chunks):
+    async def empty_stream(*args, **kwargs):
+        for chunk in chunks:
+            yield chunk
+
+    monkeypatch.setattr(llm_engine, "stream_answer", empty_stream)
+    result = await server.test_llm(AppConfig())
+    assert result["ok"] is False
+    assert "empty response" in result["error"].lower()
 
 
 def test_backend_entry_point_passes_app_directly(monkeypatch):
