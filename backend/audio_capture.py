@@ -192,9 +192,11 @@ class AudioCaptureService:
         self,
         loop: asyncio.AbstractEventLoop,
         on_segment: Callable[[str, np.ndarray], None],
+        on_error: Optional[Callable[[str], None]] = None,
     ) -> None:
         self._loop = loop
         self._on_segment = on_segment
+        self._on_error = on_error
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
         self.running = False
@@ -227,7 +229,7 @@ class AudioCaptureService:
                 raise RuntimeError("No microphone input device found.")
             inputs.append((dev, "You"))
 
-        self._stop_event.clear()
+        self._stop_event = threading.Event()
         try:
             for dev, speaker in inputs:
                 thread = threading.Thread(
@@ -239,6 +241,7 @@ class AudioCaptureService:
                         silence_duration_ms,
                         min_speech_ms,
                         max_chunk_seconds,
+                        self._stop_event,
                     ),
                     daemon=True,
                 )
@@ -275,6 +278,7 @@ class AudioCaptureService:
         silence_duration_ms: int,
         min_speech_ms: int,
         max_chunk_seconds: float,
+        stop_event: threading.Event,
     ) -> None:
         segmenter = SpeechSegmenter(
             vad_threshold=vad_threshold,
@@ -283,20 +287,35 @@ class AudioCaptureService:
             max_chunk_seconds=max_chunk_seconds,
         )
 
-        if sys.platform == "win32":
-            try:
-                self._capture_pyaudiowpatch(dev, speaker, segmenter)
-                return
-            except Exception as exc:
-                logger.warning("WASAPI capture failed for %s: %s", dev.name, exc)
+        try:
+            if sys.platform == "win32":
+                try:
+                    self._capture_pyaudiowpatch(dev, speaker, segmenter, stop_event)
+                    return
+                except Exception as exc:
+                    logger.warning("WASAPI capture failed for %s: %s", dev.name, exc)
 
-        self._capture_sounddevice(dev, speaker, segmenter)
+            if not stop_event.is_set():
+                self._capture_sounddevice(dev, speaker, segmenter, stop_event)
+        except Exception as exc:
+            if not stop_event.is_set():
+                message = f"Audio capture failed for {dev.name}: {exc}"
+                logger.error("%s", message)
+                self._loop.call_soon_threadsafe(self._capture_failed, stop_event, message)
+
+    def _capture_failed(self, stop_event: threading.Event, message: str) -> None:
+        if stop_event is not self._stop_event or stop_event.is_set():
+            return
+        self.stop()
+        if self._on_error is not None:
+            self._on_error(message)
 
     def _capture_pyaudiowpatch(
         self,
         dev: AudioDeviceInfo,
         speaker: str,
         segmenter: SpeechSegmenter,
+        stop_event: threading.Event,
     ) -> None:
         import pyaudiowpatch as pyaudio  # type: ignore
 
@@ -311,7 +330,7 @@ class AudioCaptureService:
             frames_per_buffer=frames_per_buffer,
         )
         try:
-            while not self._stop_event.is_set():
+            while not stop_event.is_set():
                 raw = stream.read(frames_per_buffer, exception_on_overflow=False)
                 pcm = np.frombuffer(raw, dtype=np.float32)
                 mono_16k = resample_to_16k_mono(pcm, dev.sample_rate, dev.channels)
@@ -331,13 +350,14 @@ class AudioCaptureService:
         dev: AudioDeviceInfo,
         speaker: str,
         segmenter: SpeechSegmenter,
+        stop_event: threading.Event,
     ) -> None:
         import sounddevice as sd  # type: ignore
 
         blocksize = max(512, int(dev.sample_rate * 0.06))
 
         def callback(indata, frames, time_info, status):
-            if self._stop_event.is_set():
+            if stop_event.is_set():
                 return
             mono_16k = resample_to_16k_mono(
                 indata.copy(), dev.sample_rate, dev.channels
@@ -354,5 +374,5 @@ class AudioCaptureService:
             blocksize=blocksize,
             callback=callback,
         ):
-            while not self._stop_event.is_set():
+            while not stop_event.is_set():
                 time.sleep(0.1)

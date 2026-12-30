@@ -59,6 +59,7 @@ class AppState:
         self.worker_task: Optional[asyncio.Task] = None
         self.answer_task: Optional[asyncio.Task] = None
         self.answer_lock = asyncio.Lock()
+        self.transcript_generation = 0
         self.listening: bool = False
 
     async def broadcast(self, event: Dict[str, Any]) -> None:
@@ -81,6 +82,7 @@ async def _transcription_worker() -> None:
 
     while True:
         speaker, audio_16k = await state.segment_queue.get()
+        generation = state.transcript_generation
         try:
             text = await loop.run_in_executor(
                 None,
@@ -97,16 +99,18 @@ async def _transcription_worker() -> None:
                 "text": text,
                 "timestamp": time.time(),
             }
-            state.transcript.append(entry)
-            if len(state.transcript) > 200:
-                state.transcript = state.transcript[-200:]
-            save_session(state.transcript, state.answers)
-
-            await state.broadcast({"type": "transcript", "entry": entry})
+            async with state.answer_lock:
+                if generation != state.transcript_generation:
+                    continue
+                state.transcript.append(entry)
+                if len(state.transcript) > 200:
+                    state.transcript = state.transcript[-200:]
+                save_session(state.transcript, state.answers)
+                await state.broadcast({"type": "transcript", "entry": entry})
 
             if state.config.auto_answer and speaker == "Interviewer":
                 if not state.config.smart_question_filter or looks_like_question_or_prompt(text):
-                    await trigger_answer()
+                    await trigger_answer(transcript_generation=generation)
         except Exception as exc:
             logger.exception("Transcription error")
             await state.broadcast({"type": "error", "message": str(exc)})
@@ -122,7 +126,12 @@ async def _cancel_answer() -> None:
     state.answer_task = None
 
 
-async def trigger_answer(explicit_question: str = "", image_base64: str = "") -> None:
+async def trigger_answer(
+    explicit_question: str = "",
+    image_base64: str = "",
+    *,
+    transcript_generation: Optional[int] = None,
+) -> None:
     async def _run() -> None:
         answer_id = str(uuid.uuid4())[:8]
         await state.broadcast({"type": "answer_start", "id": answer_id})
@@ -165,6 +174,8 @@ async def trigger_answer(explicit_question: str = "", image_base64: str = "") ->
             await state.broadcast({"type": "answer_done", "id": answer_id})
 
     async with state.answer_lock:
+        if transcript_generation is not None and transcript_generation != state.transcript_generation:
+            return
         await _cancel_answer()
         state.answer_task = asyncio.create_task(_run())
 
@@ -178,7 +189,17 @@ async def lifespan(app: FastAPI):
         if state.segment_queue is not None:
             state.segment_queue.put_nowait((speaker, segment))
 
-    state.capture = AudioCaptureService(loop=loop, on_segment=_on_segment)
+    async def _broadcast_capture_error(message: str) -> None:
+        await state.broadcast({"type": "status", "listening": state.listening})
+        await state.broadcast({"type": "error", "message": message})
+
+    def _on_capture_error(message: str) -> None:
+        state.listening = False
+        loop.create_task(_broadcast_capture_error(message))
+
+    state.capture = AudioCaptureService(
+        loop=loop, on_segment=_on_segment, on_error=_on_capture_error
+    )
     state.worker_task = asyncio.create_task(_transcription_worker())
     yield
     if state.capture:
@@ -297,6 +318,10 @@ async def manual_answer(req: AnswerRequest) -> Dict[str, Any]:
 async def clear_transcript() -> Dict[str, Any]:
     async with state.answer_lock:
         await _cancel_answer()
+        state.transcript_generation += 1
+        if state.segment_queue is not None:
+            while not state.segment_queue.empty():
+                state.segment_queue.get_nowait()
         state.transcript.clear()
         state.answers.clear()
         save_session(state.transcript, state.answers)
