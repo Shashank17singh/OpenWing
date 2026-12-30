@@ -1,6 +1,9 @@
 import asyncio
 import runpy
+import threading
 
+import audio_capture
+import numpy as np
 import pytest
 import server
 import uvicorn
@@ -37,6 +40,72 @@ async def test_clear_discards_an_in_progress_answer(monkeypatch):
     finish.set()
     await asyncio.gather(pending, return_exceptions=True)
     assert load_session()["answers"] == []
+
+
+@pytest.mark.asyncio
+async def test_clear_discards_transcribing_and_queued_audio(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+    fresh = asyncio.Event()
+
+    def transcribe(audio, _language):
+        if audio[0] == 1:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(3)
+        return str(audio[0])
+
+    async def broadcast(event):
+        if event["type"] == "transcript" and event["entry"]["text"] == "3":
+            fresh.set()
+
+    monkeypatch.setattr(state.transcriber, "transcribe", transcribe)
+    monkeypatch.setattr(state, "broadcast", broadcast)
+    async with server.lifespan(app):
+        state.segment_queue.put_nowait(("You", np.array([1])))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            state.segment_queue.put_nowait(("You", np.array([2])))
+            await server.clear_transcript()
+            state.segment_queue.put_nowait(("You", np.array([3])))
+        finally:
+            release.set()
+        await asyncio.wait_for(fresh.wait(), timeout=2)
+
+    assert [entry["text"] for entry in load_session()["transcript"]] == ["3"]
+
+
+@pytest.mark.asyncio
+async def test_device_error_resets_listening_and_notifies_clients(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
+    monkeypatch.setattr(threading, "excepthook", lambda _: None)
+    device = audio_capture.AudioDeviceInfo(1, "System audio", True, 2, 48000)
+    monkeypatch.setattr(audio_capture, "list_audio_devices", lambda: [device])
+
+    def fail(*_):
+        raise RuntimeError("Device unavailable")
+
+    monkeypatch.setattr(audio_capture.AudioCaptureService, "_capture_pyaudiowpatch", fail)
+    monkeypatch.setattr(audio_capture.AudioCaptureService, "_capture_sounddevice", fail)
+    events = []
+    reported = asyncio.Event()
+
+    async def broadcast(event):
+        events.append(event)
+        if event["type"] == "error":
+            reported.set()
+
+    monkeypatch.setattr(state, "broadcast", broadcast)
+    async with server.lifespan(app):
+        await server.start_listening()
+        await asyncio.wait_for(reported.wait(), timeout=2)
+        assert not (await server.health())["listening"]
+        assert {"type": "status", "listening": False} in events
+        assert "Device unavailable" in events[-1]["message"]
 
 
 def test_health_and_config_roundtrip():
