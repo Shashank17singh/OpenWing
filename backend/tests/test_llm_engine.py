@@ -73,21 +73,7 @@ async def test_stream_answer_with_fallback_switches_on_primary_error(monkeypatch
     assert f"Switched to fallback ({fallback_provider}" in notices[0]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("truncated", [False, True])
-async def test_ollama_stream_error_after_partial_answer_triggers_fallback(monkeypatch, truncated):
-    routes = []
-
-    async def response_lines(url):
-        if url.endswith("/api/chat"):
-            yield '{"message":{"content":"Partial answer"},"done":false}'
-            if truncated:
-                return
-            yield '{"error":"Model failed during generation"}'
-        else:
-            yield 'data: {"choices":[{"delta":{"content":"Backup answer"}}]}'
-            yield "data: [DONE]"
-
+def mock_stream_client(monkeypatch, response_lines, routes):
     class Client:
         def __init__(self, **kwargs):
             pass
@@ -104,6 +90,58 @@ async def test_ollama_stream_error_after_partial_answer_triggers_fallback(monkey
             yield SimpleNamespace(status_code=200, aiter_lines=lambda: response_lines(url))
 
     monkeypatch.setattr(llm_engine.httpx, "AsyncClient", Client)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,frame,end", [
+    ("openai", '{"choices":[{"delta":{"content":"Partial answer"}}]}', "[DONE]"),
+    ("gemini", '{"candidates":[{"content":{"parts":[{"text":"Partial answer"}]}}]}',
+     '{"candidates":[{"finishReason":"STOP"}]}'),
+    ("anthropic", '{"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial answer"}}',
+     '{"type":"message_stop"}'),
+])
+@pytest.mark.parametrize("complete", [False, True])
+async def test_stream_completion(monkeypatch, provider, frame, end, complete):
+    async def lines(url):
+        if url.startswith("http://backup.invalid"):
+            yield 'data: {"choices":[{"delta":{"content":"Backup"}}]}'
+            yield "data: [DONE]"
+        else:
+            yield "data: " + frame
+            if complete:
+                yield "data: " + end
+
+    mock_stream_client(monkeypatch, lines, [])
+    config = AppConfig(llm_provider=provider, api_keys={provider: "test"},
+                       fallback_provider="openai_compatible", fallback_base_url="http://backup.invalid")
+    notices = []
+    chunks = [item async for item in stream_answer_with_fallback(
+        config, [], "Question", on_fallback=notices.append
+    )]
+    assert chunks[0] == "Partial answer"
+    if complete:
+        assert not notices and len(chunks) == 1
+    else:
+        assert chunks[-1] == "Backup"
+        assert "ended early" in notices[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_ollama_stream_error_after_partial_answer_triggers_fallback(monkeypatch, truncated):
+    routes = []
+
+    async def response_lines(url):
+        if url.endswith("/api/chat"):
+            yield '{"message":{"content":"Partial answer"},"done":false}'
+            if truncated:
+                return
+            yield '{"error":"Model failed during generation"}'
+        else:
+            yield 'data: {"choices":[{"delta":{"content":"Backup answer"}}]}'
+            yield "data: [DONE]"
+
+    mock_stream_client(monkeypatch, response_lines, routes)
     config = AppConfig(
         llm_provider="ollama", fallback_provider="openai_compatible",
         fallback_base_url="http://backup.invalid",

@@ -206,7 +206,9 @@ export const App: React.FC = () => {
             break;
           case "answer_done":
             setAnswers((prev) =>
-              prev.map((a) => (a.id === msg.id ? { ...a, streaming: false } : a))
+              prev
+                .filter((a) => a.id !== msg.id || a.text.trim())
+                .map((a) => (a.id === msg.id ? { ...a, streaming: false } : a))
             );
             break;
           case "cleared":
@@ -507,7 +509,7 @@ export const App: React.FC = () => {
             className={`status-pill ${config.auto_answer ? "on" : "off"}`}
             onClick={() =>
               syncConfigToBackend({ ...config, auto_answer: !config.auto_answer }).catch(
-                () => {}
+                (err) => setError(err instanceof Error ? err.message : "Could not save Auto-answer.")
               )
             }
           >

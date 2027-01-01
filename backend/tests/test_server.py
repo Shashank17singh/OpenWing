@@ -411,6 +411,7 @@ async def test_clear_discards_an_in_progress_answer(monkeypatch):
     finish = asyncio.Event()
 
     async def stream_answer(*args, **kwargs):
+        yield "Partial answer"
         started.set()
         await finish.wait()
         yield "Previous answer"
@@ -563,3 +564,124 @@ def test_config_and_session_persist_to_disk(monkeypatch):
         session = load_session()
         assert len(session["transcript"]) == 1
         assert session["answers"][0]["text"] == "Hi there!"
+
+
+@pytest.mark.asyncio
+async def test_superseded_answer_keeps_partial_text(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    ready = asyncio.Event()
+    events = []
+    monkeypatch.setattr(state, "enqueue_event", events.append)
+
+    async def stream(*args, explicit_question, **kwargs):
+        yield explicit_question
+        if explicit_question == "partial":
+            ready.set()
+            await asyncio.Future()
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream)
+    await server.trigger_answer("partial")
+    await asyncio.wait_for(ready.wait(), 2)
+    await server.trigger_answer("next")
+    await state.answer_task
+    first, second = load_session()["answers"]
+    assert "partial" in first["text"] and "interrupted" in first["text"].lower()
+    assert not first["streaming"] and second["text"] == "next"
+    assert first["text"] == "".join(e["chunk"] for e in events
+                                    if e.get("id") == first["id"] and e["type"] == "answer_chunk")
+
+
+def disk_full(*args):
+    raise OSError("disk full")
+
+
+@pytest.mark.asyncio
+async def test_write_failure_keeps_transcript_and_auto_answer_live(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(server, "save_session", disk_full)
+    state.config = AppConfig(auto_answer=True, smart_question_filter=False)
+    state.segment_queue = asyncio.Queue()
+    events = []
+    monkeypatch.setattr(state, "enqueue_event", events.append)
+    monkeypatch.setattr(state.transcriber, "transcribe", lambda *_: "Question")
+
+    async def stream(*args, **kwargs):
+        yield "Reply"
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream)
+    worker = asyncio.create_task(server._transcription_worker())
+    try:
+        state.segment_queue.put_nowait(("Interviewer", None))
+        await asyncio.wait_for(state.segment_queue.join(), 2)
+        assert any(e["type"] == "transcript" for e in events)
+        await state.answer_task
+        assert state.answers[0]["text"] == "Reply"
+        assert any(e["type"] == "error" and "disk full" in e["message"] for e in events)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_clear_retains_history(monkeypatch):
+    save_session([{"text": "question"}], [{"text": "reply"}])
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(server, "save_session", disk_full)
+    with pytest.raises(server.HTTPException) as error:
+        await server.clear_transcript()
+    assert error.value.status_code == 500
+    assert state.transcript == load_session()["transcript"]
+    assert state.answers == load_session()["answers"]
+
+
+@pytest.mark.asyncio
+async def test_connection_probe_omits_private_context(monkeypatch):
+    config = AppConfig(resume_text="resume", job_description="job", custom_instructions="notes")
+    captured = []
+
+    async def stream(cfg, transcript, **kwargs):
+        captured.append((cfg.resume_text, cfg.job_description, cfg.custom_instructions, transcript))
+        yield "OK"
+
+    monkeypatch.setattr(llm_engine, "stream_answer", stream)
+    assert (await server.test_llm(config))["ok"]
+    assert captured == [("", "", "", [])]
+    assert config.resume_text == "resume"
+
+
+@pytest.mark.asyncio
+async def test_connection_probe_requires_complete_stream(monkeypatch):
+    async def stream(*args, **kwargs):
+        yield "x" * 32
+        raise RuntimeError("stream interrupted")
+
+    monkeypatch.setattr(llm_engine, "stream_answer", stream)
+    assert await server.test_llm(AppConfig()) == {"ok": False, "error": "stream interrupted"}
+
+
+@pytest.mark.asyncio
+async def test_failed_clear_allows_active_answer_to_finish(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    ready, resume = asyncio.Event(), asyncio.Event()
+
+    async def stream(*args, **kwargs):
+        yield "first"
+        ready.set()
+        await resume.wait()
+        yield " second"
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream)
+    await server.trigger_answer()
+    await asyncio.wait_for(ready.wait(), 2)
+    task = state.answer_task
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "save_session", disk_full)
+        with pytest.raises(server.HTTPException):
+            await server.clear_transcript()
+    resume.set()
+    await asyncio.gather(task, return_exceptions=True)
+    assert load_session()["answers"][0]["text"] == "first second"
