@@ -20,6 +20,7 @@ export const ContextModal: React.FC<ContextModalProps> = ({
   const [resumeText, setResumeText] = useState(config.resume_text);
   const [jobDescription, setJobDescription] = useState(config.job_description);
   const [customInstructions, setCustomInstructions] = useState(config.custom_instructions);
+  const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [pdfStatus, setPdfStatus] = useState<string | null>(null);
 
@@ -53,6 +54,7 @@ export const ContextModal: React.FC<ContextModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError("");
     setSaving(true);
     try {
       await onSave({
@@ -62,6 +64,8 @@ export const ContextModal: React.FC<ContextModalProps> = ({
         custom_instructions: customInstructions,
       });
       onClose();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Save failed. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -122,6 +126,7 @@ export const ContextModal: React.FC<ContextModalProps> = ({
           </div>
         </div>
 
+        {saveError && <div className="error-banner" role="alert">{saveError}</div>}
         <div className="modal-footer">
           <button type="button" onClick={onClose}>
             Cancel
