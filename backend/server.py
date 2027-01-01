@@ -86,6 +86,14 @@ class AppState:
 state = AppState()
 
 
+def _save_live_session() -> None:
+    try:
+        save_session(state.transcript, state.answers)
+    except OSError as exc:
+        logger.exception("Session save failed")
+        state.enqueue_event({"type": "error", "message": f"Session changes are unsaved: {exc}"})
+
+
 async def _transcription_worker() -> None:
     queue = state.segment_queue
     assert queue is not None
@@ -116,7 +124,7 @@ async def _transcription_worker() -> None:
                 if generation != state.transcript_generation:
                     continue
                 state.transcript.append(entry)
-                save_session(state.transcript, state.answers)
+                _save_live_session()
                 await state.broadcast({"type": "transcript", "entry": entry})
 
             if (
@@ -152,6 +160,8 @@ async def trigger_answer(
         answer_id = str(uuid.uuid4())[:8]
         active = {"id": answer_id, "text": "", "streaming": True, "nextChunk": 0}
         state.active_answer = active
+        complete = False
+
         def _notify_fallback(notice: str) -> None:
             state.enqueue_event({"type": "error", "message": notice})
 
@@ -172,19 +182,21 @@ async def trigger_answer(
                 )
                 # Buffered provider output can yield chunks without scheduling the socket writers.
                 await asyncio.sleep(0)
-            if active["nextChunk"]:
-                state.answers.append(
-                    {
-                        "id": answer_id,
-                        "text": active["text"],
-                        "streaming": False,
-                    }
-                )
-                save_session(state.transcript, state.answers)
+            complete = True
         except Exception as exc:
             logger.exception("LLM answer error")
             await state.broadcast({"type": "error", "message": str(exc)})
         finally:
+            if state.active_answer is active and active["nextChunk"]:
+                if not complete:
+                    marker = "\n\n*[Interrupted]*"
+                    active["text"] += marker
+                    state.enqueue_event({
+                        "type": "answer_chunk", "id": answer_id,
+                        "chunk": marker, "index": active["nextChunk"],
+                    })
+                state.answers.append({"id": answer_id, "text": active["text"], "streaming": False})
+                _save_live_session()
             state.active_answer = None
             await state.broadcast({"type": "answer_done", "id": answer_id})
 
@@ -396,6 +408,12 @@ async def manual_answer(req: AnswerRequest) -> dict[str, Any]:
 @app.post("/clear", dependencies=[Depends(require_token)])
 async def clear_transcript() -> dict[str, Any]:
     async with state.answer_lock:
+        try:
+            save_session([], [])
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not clear session: {exc}") from exc
+        # Detach before cancellation so finalization cannot restore cleared history.
+        state.active_answer = None
         await _cancel_answer()
         state.transcript_generation += 1
         if state.capture is not None:
@@ -407,7 +425,6 @@ async def clear_transcript() -> dict[str, Any]:
         state.audio_backlog_warned = False
         state.transcript.clear()
         state.answers.clear()
-        save_session(state.transcript, state.answers)
         await state.broadcast({"type": "cleared"})
     return {"status": "cleared"}
 
@@ -526,7 +543,10 @@ async def websocket_endpoint(
             elif action == "answer":
                 await trigger_answer(explicit_question=msg.get("question", ""))
             elif action == "clear":
-                await clear_transcript()
+                try:
+                    await clear_transcript()
+                except HTTPException as exc:
+                    await state.broadcast({"type": "error", "message": exc.detail})
     sender = asyncio.create_task(send_events())
     receiver = asyncio.create_task(receive_commands())
     state.clients[ws] = (outgoing, sender)

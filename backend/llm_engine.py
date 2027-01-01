@@ -155,17 +155,20 @@ async def stream_answer(
 
 async def test_llm_connection(config: AppConfig) -> str:
     """Verify the configured LLM provider and API key with a short test prompt."""
-    chunks: list[str] = []
+    probe = config.model_copy(update={
+        "resume_text": "", "job_description": "", "custom_instructions": "",
+    })
+    reply = ""
     async for chunk in stream_answer(
-        config,
+        probe,
         transcript=[],
         explicit_question="Reply with exactly: OK",
         timeout_s=15.0,
     ):
-        chunks.append(chunk)
-        if len("".join(chunks)) >= 32:
-            break
-    reply = "".join(chunks).strip()
+        # Keep a short preview but consume the stream to catch late errors.
+        if len(reply) < 32:
+            reply += (chunk if reply else chunk.lstrip())[:32 - len(reply)]
+    reply = reply.strip()
     if not reply:
         raise RuntimeError("The model returned an empty response.")
     return reply
@@ -341,7 +344,7 @@ async def _stream_openai_compatible(
                 continue
             raw = line[len("data:") :].strip()
             if raw == "[DONE]":
-                break
+                return
             data = json.loads(raw)
             _check_stream_error(data, "LLM API")
             choices = data.get("choices") or []
@@ -349,6 +352,9 @@ async def _stream_openai_compatible(
                 delta = choices[0].get("delta", {}).get("content", "")
                 if delta:
                     yield delta
+                if choices[0].get("finish_reason"):
+                    return
+        raise RuntimeError("LLM API stream ended early without a completion marker")
 
 
 async def _stream_gemini(
@@ -406,6 +412,9 @@ async def _stream_gemini(
                     text = part.get("text", "")
                     if text:
                         yield text
+                if candidates[0].get("finishReason"):
+                    return
+        raise RuntimeError("Gemini stream ended early without a completion marker")
 
 
 async def _stream_anthropic(
@@ -469,9 +478,12 @@ async def _stream_anthropic(
                 continue
             data = json.loads(raw)
             _check_stream_error(data, "Anthropic")
+            if data.get("type") == "message_stop":
+                return
             if data.get("type") == "content_block_delta":
                 delta = data.get("delta") or {}
                 if delta.get("type") == "text_delta":
                     text = delta.get("text", "")
                     if text:
                         yield text
+        raise RuntimeError("Anthropic stream ended early without a completion marker")

@@ -75,3 +75,38 @@ for (const modal of ["ApiKeysModal", "ContextModal"]) {
     assert.equal(closed, true);
   });
 }
+
+function appCallback(matches, context) {
+  const file = path.resolve(__dirname, "../src/App.tsx");
+  const source = ts.createSourceFile(file, fs.readFileSync(file, "utf8"), ts.ScriptTarget.ES2022);
+  let callback;
+  function visit(node) {
+    if (ts.isArrowFunction(node) && matches(node.getText(source))) callback = node.getText(source);
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  assert.ok(callback);
+  return vm.runInNewContext(ts.transpileModule("(" + callback + ")", {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText, context);
+}
+
+test("finishing an empty answer removes only its pending card", () => {
+  let answers = [{ id: "other", text: "keep" }, { id: "empty", text: "", streaming: true }];
+  const receive = appCallback(text => text.includes('case "answer_done"'), {
+    setAnswers(update) { answers = update(answers); },
+  });
+  receive({ data: JSON.stringify({ type: "answer_done", id: "empty" }) });
+  assert.deepEqual(answers, [{ id: "other", text: "keep" }]);
+});
+
+test("auto-answer toggle reports rejected changes", async () => {
+  let message;
+  const toggle = appCallback(text => text.includes("auto_answer: !config.auto_answer"), {
+    config: { auto_answer: true }, Error,
+    async syncConfigToBackend() { throw new Error("Failed to save config (500)"); },
+    setError(value) { message = value; },
+  });
+  await toggle();
+  assert.match(message, /Failed to save config/);
+});
