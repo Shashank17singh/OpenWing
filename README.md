@@ -168,12 +168,22 @@ cd c:\Storage\Projects\OpenWing\app
 npm start
 ```
 
-To build a standalone installer:
+From `app`, install PyInstaller in the backend virtual environment. Run the build on the target operating system with Python and Node.js for the same architecture.
+
+```powershell
+uv pip install --python ..\backend\.venv\Scripts\python.exe pyinstaller
+```
+
+On macOS, use `uv pip install --python ../backend/.venv/bin/python pyinstaller`.
+
+From `app`, build the installer for your platform:
 
 ```powershell
 npm run dist:win   # Windows NSIS installer
 npm run dist:mac   # macOS DMG
 ```
+
+Both commands bundle the Python backend. Installers appear in `app/release/`.
 
 ---
 

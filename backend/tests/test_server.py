@@ -2,12 +2,14 @@ import asyncio
 import runpy
 import sys
 import threading
+from copy import deepcopy
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import pytest_asyncio
 import uvicorn
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 import audio_capture
@@ -16,6 +18,225 @@ import server
 from config import AppConfig
 from server import app
 from storage import load_config, load_session, save_session
+
+
+@pytest.mark.asyncio
+async def test_warming_unsaved_model_keeps_current_model_until_save(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    active = state.transcriber
+    warmed = []
+    monkeypatch.setattr(type(active), "warmup", lambda model: warmed.append(model))
+
+    proposed = AppConfig(whisper_model="tiny.en")
+    assert await server.warmup_stt(proposed) == {"ok": True, "model": "tiny.en"}
+    assert state.transcriber is active
+    assert state.transcriber.model_name == state.config.whisper_model == "base.en"
+    await server.update_config(proposed)
+    assert state.transcriber is warmed[0]
+    assert state.transcriber.model_name == "tiny.en"
+
+
+@pytest.mark.asyncio
+async def test_reconnect_receives_active_answer_and_later_chunks(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    first_chunk = asyncio.Event()
+    finish = asyncio.Event()
+    joined = asyncio.Event()
+    delivered = asyncio.Event()
+    disconnect = asyncio.Event()
+    events = []
+
+    async def stream(*args, **kwargs):
+        yield "First "
+        first_chunk.set()
+        await finish.wait()
+        yield "last"
+
+    class ReconnectedSocket:
+        async def accept(self):
+            pass
+
+        async def send_json(self, event):
+            events.append(deepcopy(event))
+            if event["type"] == "init":
+                joined.set()
+            if event["type"] == "answer_done":
+                delivered.set()
+
+        async def receive_json(self):
+            await disconnect.wait()
+            raise WebSocketDisconnect()
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream)
+    await server.trigger_answer("Question")
+    await asyncio.wait_for(first_chunk.wait(), timeout=2)
+    connection = asyncio.create_task(server.websocket_endpoint(ReconnectedSocket(), token=None))
+    try:
+        await asyncio.wait_for(joined.wait(), timeout=2)
+        finish.set()
+        await asyncio.wait_for(state.answer_task, timeout=2)
+        await asyncio.wait_for(delivered.wait(), timeout=2)
+    finally:
+        finish.set()
+        disconnect.set()
+        await connection
+
+    active, = events[0]["answers"]
+    assert active["text"] == "First " and active["streaming"]
+    assert events[1]["id"] == active["id"] and events[1]["chunk"] == "last"
+    assert events[2]["type"] == "answer_done"
+    assert state.answers[0]["text"] == "First last"
+
+
+@pytest.mark.asyncio
+async def test_slow_reconnect_does_not_block_other_clients(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    slow_snapshot = asyncio.Event()
+    healthy_snapshot = asyncio.Event()
+    healthy_update = asyncio.Event()
+    release = asyncio.Event()
+
+    class Socket:
+        def __init__(self, slow):
+            self.slow = slow
+
+        async def accept(self):
+            pass
+
+        async def send_json(self, event):
+            if event["type"] == "init":
+                if self.slow:
+                    slow_snapshot.set()
+                    await release.wait()
+                else:
+                    healthy_snapshot.set()
+            elif not self.slow:
+                healthy_update.set()
+
+        async def receive_json(self):
+            await asyncio.Future()
+
+    healthy = asyncio.create_task(server.websocket_endpoint(Socket(False), token=None))
+    await asyncio.wait_for(healthy_snapshot.wait(), timeout=2)
+    slow = asyncio.create_task(server.websocket_endpoint(Socket(True), token=None))
+    try:
+        await asyncio.wait_for(slow_snapshot.wait(), timeout=2)
+        await asyncio.wait_for(state.broadcast({"type": "status", "listening": True}), timeout=1)
+        await asyncio.wait_for(healthy_update.wait(), timeout=1)
+    finally:
+        release.set()
+        for connection in (healthy, slow):
+            connection.cancel()
+        await asyncio.gather(healthy, slow, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_fast_answer_keeps_a_healthy_websocket_connected(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(server, "_AUTH_TOKEN", "")
+    ready = asyncio.Event()
+    done = asyncio.Event()
+    chunks = []
+    close_codes = []
+
+    async def stream(*args, **kwargs):
+        for _ in range(150):
+            yield "token"
+
+    class Socket:
+        async def accept(self):
+            pass
+
+        async def send_json(self, event):
+            if event["type"] == "init":
+                ready.set()
+            elif event["type"] == "answer_chunk":
+                chunks.append(event["index"])
+            elif event["type"] == "answer_done":
+                done.set()
+
+        async def receive_json(self):
+            await asyncio.Future()
+
+        async def close(self, code):
+            close_codes.append(code)
+            done.set()
+
+    monkeypatch.setattr(server, "stream_answer_with_fallback", stream)
+    client = asyncio.create_task(server.websocket_endpoint(Socket(), token=None))
+    try:
+        await asyncio.wait_for(ready.wait(), timeout=2)
+        state.answers = [{"id": str(i)} for i in range(100)]
+        await server.trigger_answer("Quick reply")
+        await asyncio.wait_for(done.wait(), timeout=2)
+        assert close_codes == []
+        assert chunks == list(range(150))
+        assert len(state.answers) == 101
+        assert load_session()["answers"] == state.answers
+    finally:
+        client.cancel()
+        await asyncio.gather(client, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_audio_queue_stays_bounded_and_keeps_recent_speech(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    events = []
+    monkeypatch.setattr(state, "enqueue_event", events.append)
+
+    async def stalled_transcription():
+        await asyncio.Future()
+
+    monkeypatch.setattr(server, "_transcription_worker", stalled_transcription)
+    async with server.lifespan(app):
+        for number in range(100):
+            state.capture._on_segment("You", np.array([number], dtype=np.float32))
+        queue = state.segment_queue
+        assert 0 < queue.qsize() == queue.maxsize < 100
+        buffered = [queue.get_nowait()[1].item() for _ in range(queue.qsize())]
+        assert buffered == list(range(100 - queue.maxsize, 100))
+        warnings = [event for event in events if event["type"] == "error"]
+        assert len(warnings) == 1
+        assert "discarded" in warnings[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_whisper_warmup_failure_stops_listening_and_notifies_clients(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    stopped = []
+    events = []
+    failed = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "call_exception_handler", lambda _: None)
+
+    def warmup():
+        raise RuntimeError("Could not load model")
+
+    async def stop():
+        stopped.append(True)
+
+    async def broadcast(event):
+        events.append(event)
+        if event["type"] == "error":
+            failed.set()
+
+    state.capture = SimpleNamespace(start=lambda **_: None, stop_async=stop)
+    monkeypatch.setattr(state.transcriber, "warmup", warmup)
+    monkeypatch.setattr(state, "broadcast", broadcast)
+    await server.start_listening()
+    await asyncio.wait_for(failed.wait(), timeout=2)
+    assert not (await server.health())["listening"]
+    assert len(stopped) == 2
+    assert {"type": "status", "listening": False} in events
+    assert "Could not load model" in events[-1]["message"]
 
 
 @pytest_asyncio.fixture
@@ -36,11 +257,11 @@ async def mock_microphone(monkeypatch):
             pass
 
     def no_wasapi(*_):
-        raise RuntimeError("Use the simulated sounddevice stream")
+        pytest.fail("A sounddevice microphone must use its own driver")
 
     monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(InputStream=InputStream))
     monkeypatch.setattr(audio_capture.AudioCaptureService, "_capture_pyaudiowpatch", no_wasapi)
-    device = audio_capture.AudioDeviceInfo(0, "Microphone", False, 1, 16000)
+    device = audio_capture.AudioDeviceInfo(0, "Microphone", False, 1, 16000, "sounddevice")
     monkeypatch.setattr(audio_capture, "list_audio_devices", lambda: [device])
     return mic, ready
 
@@ -55,6 +276,7 @@ class AudioCaptureTestMicrophone:
 async def test_stop_flushes_only_audio_since_clear(monkeypatch, mock_microphone, clear_before_stop):
     mic, ready = mock_microphone
     state = server.AppState()
+    state.transcript = [{"text": "prior"} for _ in range(200)]
     state.config = AppConfig(audio_source="mic", silence_duration_ms=300)
     monkeypatch.setattr(server, "state", state)
     monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
@@ -81,26 +303,85 @@ async def test_stop_flushes_only_audio_since_clear(monkeypatch, mock_microphone,
         await server.stop_listening()
         await asyncio.wait_for(persisted.wait(), timeout=2)
 
-    assert [entry["text"] for entry in load_session()["transcript"]] == ["fresh"]
+    assert [entry["text"] for entry in load_session()["transcript"]] == (["fresh"] if clear_before_stop else ["prior"] * 200 + ["fresh"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", [server.update_config, server.warmup_stt])
-async def test_model_configuration_keeps_event_loop_responsive(monkeypatch, operation):
+@pytest.mark.parametrize("operation, method", [
+    (server.update_config, "configure"),
+    (server.warmup_stt, "warmup"),
+])
+async def test_model_configuration_keeps_event_loop_responsive(monkeypatch, operation, method):
     state = server.AppState()
     monkeypatch.setattr(server, "state", state)
     release = threading.Event()
     observed = []
     loop = asyncio.get_running_loop()
 
-    def configure(**_):
+    def model_work(**_):
         loop.call_soon_threadsafe(release.set)
         observed.append(release.wait(1))
 
-    monkeypatch.setattr(state.transcriber, "configure", configure)
-    monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
+    monkeypatch.setattr(state.transcriber, method, model_work)
     await operation(AppConfig())
     assert observed == [True]
+
+
+@pytest.mark.asyncio
+async def test_stop_during_settings_save_does_not_restart_capture(monkeypatch):
+    state = server.AppState()
+    starts = []
+    async def stop():
+        pass
+
+    state.capture = SimpleNamespace(start=lambda **_: starts.append(True), stop_async=stop)
+    state.listening = True
+    monkeypatch.setattr(server, "state", state)
+    monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    resume = threading.Event()
+
+    def configure(**_):
+        loop.call_soon_threadsafe(entered.set)
+        assert resume.wait(3)
+
+    monkeypatch.setattr(state.transcriber, "configure", configure)
+    saving = asyncio.create_task(server.update_config(AppConfig()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await server.stop_listening()
+    finally:
+        resume.set()
+        await saving
+    assert not (await server.health())["listening"]
+    assert starts == []
+
+
+@pytest.mark.asyncio
+async def test_stop_waits_for_device_without_blocking_event_loop(monkeypatch):
+    state = server.AppState()
+    monkeypatch.setattr(server, "state", state)
+    loop = asyncio.get_running_loop()
+    capture = audio_capture.AudioCaptureService(loop, lambda *_: None)
+    state.capture = capture
+    state.listening = True
+    acknowledged = threading.Event()
+
+    def device_shutdown():
+        assert capture._stop_event.wait(3)
+        loop.call_soon_threadsafe(acknowledged.set)
+        acknowledged.wait(3)
+
+    worker = threading.Thread(target=device_shutdown, daemon=True)
+    capture._threads.append(worker)
+    worker.start()
+    try:
+        assert await server.stop_listening() == {"listening": False}
+        assert not worker.is_alive()
+    finally:
+        acknowledged.set()
+        await asyncio.to_thread(worker.join, 3)
 
 
 @pytest.mark.asyncio
@@ -186,7 +467,7 @@ async def test_device_error_resets_listening_and_notifies_clients(monkeypatch):
     monkeypatch.setattr(server, "state", state)
     monkeypatch.setattr(state.transcriber, "warmup", lambda: None)
     monkeypatch.setattr(threading, "excepthook", lambda _: None)
-    device = audio_capture.AudioDeviceInfo(1, "System audio", True, 2, 48000)
+    device = audio_capture.AudioDeviceInfo(1, "System audio", True, 2, 48000, "wasapi")
     monkeypatch.setattr(audio_capture, "list_audio_devices", lambda: [device])
 
     def fail(*_):

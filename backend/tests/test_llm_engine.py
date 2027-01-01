@@ -1,3 +1,6 @@
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+
 import pytest
 
 import llm_engine
@@ -43,9 +46,10 @@ def test_resolve_api_key_prefers_provider_map_and_falls_back_to_env(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_stream_answer_with_fallback_switches_on_primary_error(monkeypatch):
+@pytest.mark.parametrize("fallback_provider", ["ollama", "groq"])
+async def test_stream_answer_with_fallback_switches_on_primary_error(monkeypatch, fallback_provider):
     async def fake_stream_answer(cfg, transcript, explicit_question="", image_base64=""):
-        if cfg.llm_provider == "groq":
+        if cfg.llm_model == "llama-3.3-70b-versatile":
             raise RuntimeError("LLM API error 429: rate limit exceeded")
         yield "Fallback answer"
 
@@ -55,7 +59,7 @@ async def test_stream_answer_with_fallback_switches_on_primary_error(monkeypatch
         llm_provider="groq",
         llm_model="llama-3.3-70b-versatile",
         auto_fallback=True,
-        fallback_provider="ollama",
+        fallback_provider=fallback_provider,
         fallback_model="llama3.2",
     )
     notices = []
@@ -67,7 +71,74 @@ async def test_stream_answer_with_fallback_switches_on_primary_error(monkeypatch
 
     assert "".join(chunks) == "Fallback answer"
     assert len(notices) == 1
-    assert "Switched to fallback (ollama" in notices[0]
+    assert f"Switched to fallback ({fallback_provider}" in notices[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truncated", [False, True])
+async def test_ollama_stream_error_after_partial_answer_triggers_fallback(monkeypatch, truncated):
+    routes = []
+
+    async def response_lines(url):
+        if url.endswith("/api/chat"):
+            yield '{"message":{"content":"Partial answer"},"done":false}'
+            if truncated:
+                return
+            yield '{"error":"Model failed during generation"}'
+        else:
+            yield 'data: {"choices":[{"delta":{"content":"Backup answer"}}]}'
+            yield "data: [DONE]"
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            pass
+
+        @asynccontextmanager
+        async def stream(self, method, url, **kwargs):
+            routes.append(url)
+            yield SimpleNamespace(status_code=200, aiter_lines=lambda: response_lines(url))
+
+    monkeypatch.setattr(llm_engine.httpx, "AsyncClient", Client)
+    config = AppConfig(
+        llm_provider="ollama", fallback_provider="openai_compatible",
+        fallback_base_url="http://backup.invalid",
+    )
+    notices = []
+    chunks = [chunk async for chunk in stream_answer_with_fallback(
+        config, [], "Question", on_fallback=notices.append
+    )]
+    assert chunks[0] == "Partial answer"
+    assert chunks[-1] == "Backup answer"
+    assert routes[-1] == "http://backup.invalid/chat/completions"
+    assert ("ended early" if truncated else "Model failed during generation") in notices[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backup", ["  backup", "   "])
+async def test_empty_model_response_triggers_fallback(monkeypatch, backup):
+    routes = []
+
+    async def fake_stream(cfg, *args, **kwargs):
+        routes.append(cfg.llm_provider)
+        if cfg.llm_provider == "ollama":
+            yield backup[:2]
+            yield backup[2:]
+
+    monkeypatch.setattr(llm_engine, "stream_answer", fake_stream)
+    cfg = AppConfig(llm_provider="groq", fallback_provider="ollama")
+    stream = stream_answer_with_fallback(cfg, [])
+    if backup.strip():
+        assert "".join([chunk async for chunk in stream]) == backup
+    else:
+        with pytest.raises(RuntimeError, match="empty response"):
+            _ = [chunk async for chunk in stream]
+    assert routes == ["groq", "ollama"]
 
 
 def test_looks_like_question_or_prompt_filters_filler():

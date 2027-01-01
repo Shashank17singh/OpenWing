@@ -176,7 +176,15 @@ def _build_fallback_config(config: AppConfig) -> Optional[AppConfig]:
     """Return a copy of config targeting the fallback provider, or None if disabled/same."""
     if not config.auto_fallback or not config.fallback_provider:
         return None
-    if config.fallback_provider == config.llm_provider:
+    custom_endpoint = config.llm_provider in ("ollama", "openai_compatible")
+    same_endpoint = not custom_endpoint or (
+        config.fallback_base_url.rstrip("/") == config.llm_base_url.rstrip("/")
+    )
+    if (
+        config.fallback_provider == config.llm_provider
+        and config.fallback_model == config.llm_model
+        and same_endpoint
+    ):
         return None
 
     return config.model_copy(
@@ -198,10 +206,24 @@ async def stream_answer_with_fallback(
 ) -> AsyncIterator[str]:
     """Stream from primary provider, automatically failing over on quota/network errors."""
     emitted_any = False
-    try:
+
+    async def stream_nonempty(target: AppConfig) -> AsyncIterator[str]:
+        leading: Optional[List[str]] = []
         async for chunk in stream_answer(
-            config, transcript, explicit_question, image_base64=image_base64
+            target, transcript, explicit_question, image_base64=image_base64
         ):
+            if leading is not None:
+                if not chunk.strip():
+                    leading.append(chunk)
+                    continue
+                chunk = "".join(leading) + chunk
+                leading = None
+            yield chunk
+        if leading is not None:
+            raise RuntimeError("The model returned an empty response.")
+
+    try:
+        async for chunk in stream_nonempty(config):
             emitted_any = True
             yield chunk
         return
@@ -217,13 +239,20 @@ async def stream_answer_with_fallback(
         logger.warning(msg)
         if on_fallback:
             on_fallback(msg)
-        if emitted_any:
-            yield "\n\n---\n*[Switched to fallback provider]*\n\n"
-
-        async for chunk in stream_answer(
-            fallback_cfg, transcript, explicit_question, image_base64=image_base64
-        ):
+        async for chunk in stream_nonempty(fallback_cfg):
+            if emitted_any:
+                yield "\n\n---\n*[Switched to fallback provider]*\n\n"
+                emitted_any = False
             yield chunk
+
+
+def _check_stream_error(data: Dict[str, object], provider: str) -> None:
+    error = data.get("error")
+    if error is not None:
+        message = error
+        if isinstance(error, dict):
+            message = error.get("message") or error.get("type")
+        raise RuntimeError(f"{provider} stream error: {message or 'Unknown provider error'}")
 
 
 async def _stream_ollama(
@@ -254,11 +283,13 @@ async def _stream_ollama(
                 if not line:
                     continue
                 data = json.loads(line)
+                _check_stream_error(data, "Ollama")
                 content = data.get("message", {}).get("content", "")
                 if content:
                     yield content
-                if data.get("done"):
-                    break
+                if data.get("done") is True:
+                    return
+            raise RuntimeError("Ollama stream ended early without a completion marker")
 
 
 async def _stream_openai_compatible(
@@ -309,6 +340,7 @@ async def _stream_openai_compatible(
                 if raw == "[DONE]":
                     break
                 data = json.loads(raw)
+                _check_stream_error(data, "LLM API")
                 choices = data.get("choices") or []
                 if choices:
                     delta = choices[0].get("delta", {}).get("content", "")
@@ -361,6 +393,7 @@ async def _stream_gemini(
                 if not raw:
                     continue
                 data = json.loads(raw)
+                _check_stream_error(data, "Gemini")
                 candidates = data.get("candidates") or []
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts") or []
@@ -428,6 +461,7 @@ async def _stream_anthropic(
                 if not raw:
                     continue
                 data = json.loads(raw)
+                _check_stream_error(data, "Anthropic")
                 if data.get("type") == "content_block_delta":
                     delta = data.get("delta") or {}
                     if delta.get("type") == "text_delta":

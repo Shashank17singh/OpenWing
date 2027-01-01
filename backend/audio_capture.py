@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional
+from typing import Callable, List, Literal, Optional
 
 import numpy as np
 
@@ -22,6 +22,8 @@ class AudioDeviceInfo:
     is_loopback: bool
     channels: int
     sample_rate: int
+    backend: Literal["wasapi", "sounddevice"]
+    is_default: bool = False
 
 
 def resample_to_16k_mono(
@@ -142,6 +144,11 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
             try:
                 wasapi_info = pa.get_host_api_info_by_type(pyaudio.paWASAPI)
                 wasapi_idx = wasapi_info["index"]
+                default_mic = wasapi_info.get("defaultInputDevice")
+                try:
+                    default_loopback = pa.get_default_wasapi_loopback()["index"]
+                except (OSError, LookupError):
+                    default_loopback = None
                 for i in range(pa.get_device_count()):
                     dev = pa.get_device_info_by_index(i)
                     if dev.get("hostApi") != wasapi_idx:
@@ -156,6 +163,10 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
                                 is_loopback=is_loopback,
                                 channels=max_in,
                                 sample_rate=int(dev.get("defaultSampleRate", 48000)),
+                                backend="wasapi",
+                                is_default=dev["index"] == (
+                                    default_loopback if is_loopback else default_mic
+                                ),
                             )
                         )
             finally:
@@ -168,6 +179,10 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
     try:
         import sounddevice as sd  # type: ignore
 
+        try:
+            default_mic = sd.query_devices(kind="input")["index"]
+        except (ValueError, sd.PortAudioError):
+            default_mic = None
         for idx, dev in enumerate(sd.query_devices()):
             max_in = int(dev.get("max_input_channels", 0))
             if max_in > 0:
@@ -178,6 +193,8 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
                         is_loopback=False,
                         channels=max_in,
                         sample_rate=int(dev.get("default_samplerate", 16000)),
+                        backend="sounddevice",
+                        is_default=idx == default_mic,
                     )
                 )
     except Exception as exc:
@@ -255,18 +272,37 @@ class AudioCaptureService:
         self.running = True
 
     def stop(self) -> None:
+        self._join_threads(self._signal_stop())
+
+    async def stop_async(self) -> None:
+        threads = self._signal_stop()
+        if threads:
+            joined = asyncio.create_task(asyncio.to_thread(self._join_threads, threads))
+            try:
+                await asyncio.shield(joined)
+            except asyncio.CancelledError:
+                await joined
+                raise
+
+    def _signal_stop(self) -> List[threading.Thread]:
         self._stop_event.set()
-        for t in self._threads:
-            t.join(timeout=1.5)
-        self._threads.clear()
+        threads, self._threads = self._threads, []
         self.running = False
+        return threads
+
+    @staticmethod
+    def _join_threads(threads: List[threading.Thread]) -> None:
+        for thread in threads:
+            thread.join(timeout=1.5)
 
     def discard_buffered_audio(self) -> None:
         """Invalidate buffered speech and pending callbacks across capture streams."""
         self._capture_generation += 1
 
-    def _deliver_segment(self, speaker: str, segment: np.ndarray, generation: int) -> None:
-        if generation == self._capture_generation:
+    def _deliver_segment(
+        self, speaker: str, segment: np.ndarray, generation: int, stop_event: threading.Event
+    ) -> None:
+        if stop_event is self._stop_event and generation == self._capture_generation:
             self._on_segment(speaker, segment)
 
     @staticmethod
@@ -275,10 +311,12 @@ class AudioCaptureService:
         preferred_index: Optional[int],
         want_loopback: bool,
     ) -> Optional[AudioDeviceInfo]:
-        for d in devices:
-            if d.index == preferred_index and d.is_loopback == want_loopback:
-                return d
-        return next((d for d in devices if d.is_loopback == want_loopback), None)
+        matching = [device for device in devices if device.is_loopback == want_loopback]
+        for device in matching:
+            if device.index == preferred_index:
+                return device
+        default = next((device for device in matching if device.is_default), None)
+        return default or (matching[0] if matching else None)
 
     def _capture_loop(
         self,
@@ -301,12 +339,12 @@ class AudioCaptureService:
         def emit(segment: Optional[np.ndarray]) -> None:
             if segment is not None:
                 self._loop.call_soon_threadsafe(
-                    self._deliver_segment, speaker, segment, generation
+                    self._deliver_segment, speaker, segment, generation, stop_event
                 )
 
         def push(audio: np.ndarray, captured_generation: int) -> None:
             nonlocal generation
-            if captured_generation != self._capture_generation:
+            if stop_event is not self._stop_event or captured_generation != self._capture_generation:
                 return
             if captured_generation != generation:
                 segmenter.reset()
@@ -314,14 +352,9 @@ class AudioCaptureService:
             emit(segmenter.push(audio))
 
         try:
-            if sys.platform == "win32":
-                try:
-                    self._capture_pyaudiowpatch(dev, push, stop_event)
-                    return
-                except Exception as exc:
-                    logger.warning("WASAPI capture failed for %s: %s", dev.name, exc)
-
-            if not stop_event.is_set():
+            if dev.backend == "wasapi":
+                self._capture_pyaudiowpatch(dev, push, stop_event)
+            else:
                 self._capture_sounddevice(dev, push, stop_event)
         except Exception as exc:
             if not stop_event.is_set():
@@ -329,13 +362,14 @@ class AudioCaptureService:
                 logger.error("%s", message)
                 self._loop.call_soon_threadsafe(self._capture_failed, stop_event, message)
         finally:
-            if generation == self._capture_generation:
+            if stop_event is self._stop_event and generation == self._capture_generation:
                 emit(segmenter.flush())
 
     def _capture_failed(self, stop_event: threading.Event, message: str) -> None:
         if stop_event is not self._stop_event or stop_event.is_set():
             return
-        self.stop()
+        stop_event.set()
+        self.running = False
         if self._on_error is not None:
             self._on_error(message)
 

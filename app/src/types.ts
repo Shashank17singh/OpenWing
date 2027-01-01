@@ -51,6 +51,7 @@ export interface TranscriptEntry {
 }
 
 export interface AnswerItem {
+  nextChunk?: number;
   id: string;
   text: string;
   streaming: boolean;

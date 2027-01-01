@@ -1,4 +1,4 @@
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, screen } from "electron";
+import { app, BrowserWindow, desktopCapturer, dialog, globalShortcut, ipcMain, screen } from "electron";
 import { ChildProcess, spawn } from "child_process";
 import crypto from "crypto";
 import path from "path";
@@ -55,7 +55,7 @@ function startBackend(): void {
     args = [serverScript];
   }
 
-  backendProcess = spawn(cmd, args, {
+  const child = spawn(cmd, args, {
     cwd: backendDir,
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -63,23 +63,35 @@ function startBackend(): void {
       OPENWING_TOKEN: sessionToken,
     },
   });
+  backendProcess = child;
 
-  backendProcess.stdout?.on("data", (data) => {
+  child.stdout?.on("data", (data) => {
     console.log(`[backend] ${data.toString().trim()}`);
   });
-  backendProcess.stderr?.on("data", (data) => {
+  child.stderr?.on("data", (data) => {
     console.error(`[backend] ${data.toString().trim()}`);
   });
-  backendProcess.on("exit", (code) => {
+  child.on("error", (error) => {
+    console.error("Could not start OpenWing backend:", error);
+    if (backendProcess === child) {
+      backendProcess = null;
+      dialog.showErrorBox("OpenWing backend could not start", error.message);
+    }
+  });
+  child.on("exit", (code, signal) => {
     console.log(`Backend exited with code ${code}`);
+    if (backendProcess !== child) return;
     backendProcess = null;
+    const reason = signal ? "signal " + signal : "code " + code;
+    dialog.showErrorBox("OpenWing backend stopped", "Backend exited unexpectedly with " + reason + ". Restart OpenWing to reconnect.");
   });
 }
 
 function stopBackend(): void {
   if (backendProcess) {
-    backendProcess.kill();
+    const child = backendProcess;
     backendProcess = null;
+    child.kill();
   }
 }
 
@@ -181,10 +193,13 @@ ipcMain.handle("openwing:capture-screen", async () => {
     types: ["screen"],
     thumbnailSize: { width, height },
   });
-  if (!sources.length) {
-    throw new Error("No screen source available to capture.");
+  const primarySource = sources.find((source) => source.display_id === String(primary.id));
+  const onlyDisplay = screen.getAllDisplays().length === 1 && sources.length === 1;
+  const source = primarySource ?? (onlyDisplay && !sources[0].display_id ? sources[0] : undefined);
+  if (!source || source.thumbnail.isEmpty()) {
+    throw new Error("The primary display could not be captured.");
   }
-  const pngBuffer = sources[0].thumbnail.toPNG();
+  const pngBuffer = source.thumbnail.toPNG();
   return pngBuffer.toString("base64");
 });
 
@@ -231,25 +246,32 @@ ipcMain.handle("openwing:window-close", () => {
   mainWindow?.close();
 });
 
-app.whenReady().then(() => {
-  startBackend();
-  createWindow();
-  registerShortcuts();
-
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
-  });
-});
-
-app.on("will-quit", () => {
-  globalShortcut.unregisterAll();
-  stopBackend();
-});
-
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") {
-    app.quit();
+function showAppWindow(): void {
+  if (!mainWindow) {
+    if (app.isReady()) createWindow();
+    return;
   }
-});
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", showAppWindow);
+  app.on("activate", showAppWindow);
+  app.whenReady().then(() => {
+    startBackend();
+    if (!mainWindow) createWindow();
+    registerShortcuts();
+  });
+
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    stopBackend();
+  });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+}

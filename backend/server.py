@@ -10,10 +10,11 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional
 
 import numpy as np
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from anyio import CancelScope
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -32,6 +33,7 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger("openwing.server")
+MAX_PENDING_AUDIO_SEGMENTS = 16
 
 
 class AnswerRequest(BaseModel):
@@ -50,39 +52,49 @@ class AppState:
             model_name=self.config.whisper_model,
             device=self.config.whisper_device,
         )
+        self.preview_transcriber: Optional[WhisperTranscriber] = None
         saved_session = load_session()
         self.transcript: List[Dict[str, Any]] = saved_session["transcript"]
         self.answers: List[Dict[str, Any]] = saved_session["answers"]
-        self.clients: Set[WebSocket] = set()
+        self.clients: Dict[WebSocket, tuple[asyncio.Queue, asyncio.Task]] = {}
         self.capture: Optional[AudioCaptureService] = None
         self.segment_queue: Optional[asyncio.Queue] = None
+        self.audio_backlog_warned = False
+        self.capture_warmup_task: Optional[asyncio.Task] = None
         self.worker_task: Optional[asyncio.Task] = None
         self.answer_task: Optional[asyncio.Task] = None
+        self.active_answer: Optional[Dict[str, Any]] = None
         self.answer_lock = asyncio.Lock()
         self.config_lock = asyncio.Lock()
+        self.capture_lock = asyncio.Lock()
         self.transcript_generation = 0
         self.listening: bool = False
+        self.listening_revision = 0
 
     async def broadcast(self, event: Dict[str, Any]) -> None:
-        dead: List[WebSocket] = []
-        for ws in list(self.clients):
+        self.enqueue_event(event)
+
+    def enqueue_event(self, event: Dict[str, Any]) -> None:
+        for ws, (outgoing, sender) in list(self.clients.items()):
             try:
-                await ws.send_json(event)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.clients.discard(ws)
+                outgoing.put_nowait(event)
+            except asyncio.QueueFull:
+                self.clients.pop(ws, None)
+                sender.cancel()
 
 
 state = AppState()
 
 
 async def _transcription_worker() -> None:
-    assert state.segment_queue is not None
+    queue = state.segment_queue
+    assert queue is not None
     loop = asyncio.get_running_loop()
 
     while True:
-        speaker, audio_16k = await state.segment_queue.get()
+        speaker, audio_16k = await queue.get()
+        if queue.qsize() <= queue.maxsize // 2:
+            state.audio_backlog_warned = False
         generation = state.transcript_generation
         try:
             text = await loop.run_in_executor(
@@ -104,8 +116,6 @@ async def _transcription_worker() -> None:
                 if generation != state.transcript_generation:
                     continue
                 state.transcript.append(entry)
-                if len(state.transcript) > 200:
-                    state.transcript = state.transcript[-200:]
                 save_session(state.transcript, state.answers)
                 await state.broadcast({"type": "transcript", "entry": entry})
 
@@ -115,6 +125,8 @@ async def _transcription_worker() -> None:
         except Exception as exc:
             logger.exception("Transcription error")
             await state.broadcast({"type": "error", "message": str(exc)})
+        finally:
+            queue.task_done()
 
 
 async def _cancel_answer() -> None:
@@ -135,14 +147,13 @@ async def trigger_answer(
 ) -> None:
     async def _run() -> None:
         answer_id = str(uuid.uuid4())[:8]
-        await state.broadcast({"type": "answer_start", "id": answer_id})
-        loop = asyncio.get_running_loop()
-
+        active = {"id": answer_id, "text": "", "streaming": True, "nextChunk": 0}
+        state.active_answer = active
         def _notify_fallback(notice: str) -> None:
-            loop.create_task(state.broadcast({"type": "error", "message": notice}))
+            state.enqueue_event({"type": "error", "message": notice})
 
-        answer_chunks: List[str] = []
         try:
+            await state.broadcast({"type": "answer_start", "id": answer_id})
             async for chunk in stream_answer_with_fallback(
                 state.config,
                 state.transcript,
@@ -150,28 +161,28 @@ async def trigger_answer(
                 on_fallback=_notify_fallback,
                 image_base64=image_base64,
             ):
-                answer_chunks.append(chunk)
+                chunk_index = active["nextChunk"]
+                active["text"] += chunk
+                active["nextChunk"] += 1
                 await state.broadcast(
-                    {"type": "answer_chunk", "id": answer_id, "chunk": chunk}
+                    {"type": "answer_chunk", "id": answer_id, "chunk": chunk, "index": chunk_index}
                 )
-            if answer_chunks:
+                # Buffered provider output can yield chunks without scheduling the socket writers.
+                await asyncio.sleep(0)
+            if active["nextChunk"]:
                 state.answers.append(
                     {
                         "id": answer_id,
-                        "text": "".join(answer_chunks),
+                        "text": active["text"],
                         "streaming": False,
                     }
                 )
-                if len(state.answers) > 100:
-                    state.answers = state.answers[-100:]
                 save_session(state.transcript, state.answers)
-            await state.broadcast({"type": "answer_done", "id": answer_id})
-        except asyncio.CancelledError:
-            await state.broadcast({"type": "answer_done", "id": answer_id})
-            raise
         except Exception as exc:
             logger.exception("LLM answer error")
             await state.broadcast({"type": "error", "message": str(exc)})
+        finally:
+            state.active_answer = None
             await state.broadcast({"type": "answer_done", "id": answer_id})
 
     async with state.answer_lock:
@@ -184,11 +195,23 @@ async def trigger_answer(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
-    state.segment_queue = asyncio.Queue()
+    state.segment_queue = asyncio.Queue(maxsize=MAX_PENDING_AUDIO_SEGMENTS)
+    state.audio_backlog_warned = False
 
     def _on_segment(speaker: str, segment: np.ndarray) -> None:
-        if state.segment_queue is not None:
-            state.segment_queue.put_nowait((speaker, segment))
+        queue = state.segment_queue
+        if queue is None:
+            return
+        if queue.full():
+            queue.get_nowait()
+            queue.task_done()
+            if not state.audio_backlog_warned:
+                state.audio_backlog_warned = True
+                state.enqueue_event({
+                    "type": "error",
+                    "message": "Transcription fell behind. Older audio was discarded to keep recent speech.",
+                })
+        queue.put_nowait((speaker, segment))
 
     async def _broadcast_capture_error(message: str) -> None:
         await state.broadcast({"type": "status", "listening": state.listening})
@@ -196,6 +219,7 @@ async def lifespan(app: FastAPI):
 
     def _on_capture_error(message: str) -> None:
         state.listening = False
+        _cancel_capture_warmup()
         loop.create_task(_broadcast_capture_error(message))
 
     state.capture = AudioCaptureService(
@@ -203,8 +227,9 @@ async def lifespan(app: FastAPI):
     )
     state.worker_task = asyncio.create_task(_transcription_worker())
     yield
+    _cancel_capture_warmup()
     if state.capture:
-        state.capture.stop()
+        await state.capture.stop_async()
     if state.worker_task:
         state.worker_task.cancel()
     if state.answer_task:
@@ -256,31 +281,43 @@ async def get_config() -> AppConfig:
 @app.post("/config", dependencies=[Depends(require_token)])
 async def update_config(new_config: AppConfig) -> Dict[str, Any]:
     async with state.config_lock:
-        was_listening = state.listening
-        if was_listening:
-            await stop_listening()
-
-        await asyncio.to_thread(
-            state.transcriber.configure,
-            model_name=new_config.whisper_model,
-            device=new_config.whisper_device,
-        )
+        await asyncio.to_thread(save_config, new_config)
+        preview = state.preview_transcriber
+        if preview and (preview.model_name, preview.device) == (
+            new_config.whisper_model, new_config.whisper_device
+        ):
+            state.transcriber = preview
+        else:
+            await asyncio.to_thread(
+                state.transcriber.configure,
+                model_name=new_config.whisper_model,
+                device=new_config.whisper_device,
+            )
+        state.preview_transcriber = None
         state.config = new_config
-        save_config(new_config)
 
-        if was_listening:
-            await start_listening()
+        if state.listening:
+            revision = state.listening_revision
+            await _stop_capture()
+            if revision == state.listening_revision:
+                await start_listening()
 
         return {"status": "updated", "config": state.config.model_dump()}
 
 
 @app.post("/start", dependencies=[Depends(require_token)])
 async def start_listening() -> Dict[str, Any]:
+    state.listening_revision += 1
+    async with state.capture_lock:
+        return await _start_capture()
+
+
+async def _start_capture() -> Dict[str, Any]:
     if state.capture is None:
         raise RuntimeError("Audio capture service not initialized")
     try:
-        loop = asyncio.get_running_loop()
-        loop.run_in_executor(None, state.transcriber.warmup)
+        _cancel_capture_warmup()
+        await state.capture.stop_async()
         state.capture.start(
             source=state.config.audio_source,
             loopback_device_index=state.config.loopback_device_index,
@@ -291,6 +328,7 @@ async def start_listening() -> Dict[str, Any]:
             max_chunk_seconds=state.config.max_chunk_seconds,
         )
         state.listening = True
+        state.capture_warmup_task = asyncio.create_task(_warmup_capture(state.transcriber))
         await state.broadcast({"type": "status", "listening": True})
         return {"listening": True}
     except Exception as exc:
@@ -302,11 +340,45 @@ async def start_listening() -> Dict[str, Any]:
 
 @app.post("/stop", dependencies=[Depends(require_token)])
 async def stop_listening() -> Dict[str, Any]:
-    if state.capture:
-        state.capture.stop()
+    state.listening_revision += 1
+    return await _stop_capture()
+
+
+async def _stop_capture() -> Dict[str, Any]:
+    async with state.capture_lock:
+        await _stop_capture_locked()
+        return {"listening": False}
+
+
+def _cancel_capture_warmup() -> None:
+    task, state.capture_warmup_task = state.capture_warmup_task, None
+    if task is not None and task is not asyncio.current_task():
+        task.cancel()
+
+
+async def _stop_capture_locked() -> None:
     state.listening = False
-    await state.broadcast({"type": "status", "listening": False})
-    return {"listening": False}
+    _cancel_capture_warmup()
+    try:
+        if state.capture:
+            await state.capture.stop_async()
+    finally:
+        await state.broadcast({"type": "status", "listening": False})
+
+
+async def _warmup_capture(transcriber: WhisperTranscriber) -> None:
+    task = asyncio.current_task()
+    try:
+        await asyncio.to_thread(transcriber.warmup)
+    except Exception as exc:
+        async with state.capture_lock:
+            if state.capture_warmup_task is task and state.listening:
+                logger.exception("Whisper warmup failed while starting capture")
+                await _stop_capture_locked()
+                await state.broadcast({"type": "error", "message": f"Whisper warmup failed: {exc}"})
+    finally:
+        if state.capture_warmup_task is task:
+            state.capture_warmup_task = None
 
 
 @app.post("/answer", dependencies=[Depends(require_token)])
@@ -327,6 +399,8 @@ async def clear_transcript() -> Dict[str, Any]:
         if state.segment_queue is not None:
             while not state.segment_queue.empty():
                 state.segment_queue.get_nowait()
+                state.segment_queue.task_done()
+        state.audio_backlog_warned = False
         state.transcript.clear()
         state.answers.clear()
         save_session(state.transcript, state.answers)
@@ -376,14 +450,20 @@ async def list_ollama_models(base_url: str = "http://localhost:11434") -> Dict[s
 async def warmup_stt(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
     async with state.config_lock:
         try:
-            if cfg is not None:
-                await asyncio.to_thread(
-                    state.transcriber.configure,
-                    model_name=cfg.whisper_model,
-                    device=cfg.whisper_device,
+            requested = cfg or state.config
+            selection = (requested.whisper_model, requested.whisper_device)
+            active = state.transcriber
+            target = active
+            if (active.model_name, active.device) != selection:
+                preview = state.preview_transcriber
+                target = (
+                    preview if preview and (preview.model_name, preview.device) == selection
+                    else WhisperTranscriber(*selection)
                 )
-            await asyncio.to_thread(state.transcriber.warmup)
-            return {"ok": True, "model": state.transcriber.model_name}
+            await asyncio.to_thread(target.warmup)
+            if target is not active:
+                state.preview_transcriber = target
+            return {"ok": True, "model": target.model_name}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
@@ -413,17 +493,27 @@ async def websocket_endpoint(
         await ws.close(code=1008)
         return
     await ws.accept()
-    state.clients.add(ws)
-    await ws.send_json(
+    outgoing: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=128)
+    answers = list(state.answers)
+    if state.active_answer is not None and not any(
+        answer.get("id") == state.active_answer["id"] for answer in answers
+    ):
+        answers.append(state.active_answer.copy())
+    outgoing.put_nowait(
         {
             "type": "init",
             "listening": state.listening,
-            "transcript": state.transcript,
-            "answers": state.answers,
+            "transcript": list(state.transcript),
+            "answers": answers,
             "config": state.config.model_dump(),
         }
     )
-    try:
+
+    async def send_events() -> None:
+        while True:
+            await ws.send_json(await outgoing.get())
+
+    async def receive_commands() -> None:
         while True:
             msg = await ws.receive_json()
             action = msg.get("type")
@@ -435,10 +525,19 @@ async def websocket_endpoint(
                 await trigger_answer(explicit_question=msg.get("question", ""))
             elif action == "clear":
                 await clear_transcript()
-    except WebSocketDisconnect:
-        state.clients.discard(ws)
-    except Exception:
-        state.clients.discard(ws)
+    sender = asyncio.create_task(send_events())
+    receiver = asyncio.create_task(receive_commands())
+    state.clients[ws] = (outgoing, sender)
+    try:
+        await asyncio.wait((sender, receiver), return_when=asyncio.FIRST_COMPLETED)
+        if ws not in state.clients:
+            await ws.close(code=1013)
+    finally:
+        state.clients.pop(ws, None)
+        sender.cancel()
+        receiver.cancel()
+        with CancelScope(shield=True):
+            await asyncio.gather(sender, receiver, return_exceptions=True)
 
 
 if __name__ == "__main__":

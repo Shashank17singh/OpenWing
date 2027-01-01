@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -42,11 +43,22 @@ def load_config() -> AppConfig:
 def save_config(cfg: AppConfig) -> Path:
     """Persist AppConfig to disk."""
     cfg_file = get_data_dir() / "config.json"
-    cfg_file.write_text(
-        json.dumps(cfg.model_dump(), indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    _write_json_atomically(cfg_file, cfg.model_dump())
     return cfg_file
+
+
+def _write_json_atomically(path: Path, payload: Dict[str, Any]) -> None:
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as temp:
+            temp_path = Path(temp.name)
+            json.dump(payload, temp, indent=2, ensure_ascii=False)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def load_session() -> Dict[str, List[Dict[str, Any]]]:
@@ -57,8 +69,8 @@ def load_session() -> Dict[str, List[Dict[str, Any]]]:
     try:
         data = json.loads(session_file.read_text(encoding="utf-8"))
         return {
-            "transcript": list(data.get("transcript", []))[-200:],
-            "answers": list(data.get("answers", []))[-100:],
+            "transcript": list(data.get("transcript", [])),
+            "answers": list(data.get("answers", [])),
         }
     except Exception as exc:
         logger.warning("Failed to load session from %s: %s", session_file, exc)
@@ -71,11 +83,8 @@ def save_session(
     """Persist the current transcript and answers to disk."""
     session_file = get_data_dir() / "latest_session.json"
     payload = {
-        "transcript": transcript[-200:],
-        "answers": answers[-100:],
+        "transcript": transcript,
+        "answers": answers,
     }
-    session_file.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    _write_json_atomically(session_file, payload)
     return session_file

@@ -46,6 +46,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [draft, setDraft] = useState<AppConfig>(config);
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [warming, setWarming] = useState(false);
   const [warmupStatus, setWarmupStatus] = useState<string | null>(null);
   const [ollamaModels, setOllamaModels] = useState<Array<{ name: string; size_gb: number }>>([]);
@@ -113,9 +114,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setSaveError(null);
     try {
       await onSave(draft);
       onClose();
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Could not save settings.");
     } finally {
       setSaving(false);
     }
@@ -435,6 +439,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
         </div>
 
+        {saveError && <div className="error-banner" role="alert">{saveError}</div>}
         <div className="modal-footer">
           <button type="button" onClick={onClose}>
             Cancel

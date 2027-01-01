@@ -96,6 +96,7 @@ export const ApiKeysModal: React.FC<ApiKeysModalProps> = ({
     api_keys: { ...(config.api_keys || {}) },
   });
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
+  const [saveError, setSaveError] = useState("");
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{
@@ -164,10 +165,13 @@ export const ApiKeysModal: React.FC<ApiKeysModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaveError("");
     setSaving(true);
     try {
       await onSave(draft);
       onClose();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Save failed. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -281,6 +285,7 @@ export const ApiKeysModal: React.FC<ApiKeysModalProps> = ({
           )}
         </div>
 
+        {saveError && <div className="error-banner" role="alert">{saveError}</div>}
         <div className="modal-footer">
           <button type="button" onClick={handleTest} disabled={testing}>
             {testing ? "Testing..." : "Test Connection"}

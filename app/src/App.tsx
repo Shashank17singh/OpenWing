@@ -115,8 +115,6 @@ export const App: React.FC = () => {
   );
 
   const syncConfigToBackend = useCallback(async (cfg: AppConfig) => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
-    setConfig(cfg);
     const res = await fetch(`${API_BASE}/config`, {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
@@ -125,6 +123,8 @@ export const App: React.FC = () => {
     if (!res.ok) {
       throw new Error(`Failed to save config (${res.status})`);
     }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+    setConfig(cfg);
   }, [authHeaders]);
 
   const refreshDevices = useCallback(async () => {
@@ -189,16 +189,19 @@ export const App: React.FC = () => {
             setTranscript((prev) => [...prev, msg.entry]);
             break;
           case "answer_start":
-            setAnswers((prev) => [
+            setAnswers((prev) => prev.some((a) => a.id === msg.id) ? prev : [
               ...prev,
               { id: msg.id, text: "", streaming: true },
             ]);
             break;
           case "answer_chunk":
             setAnswers((prev) =>
-              prev.map((a) =>
-                a.id === msg.id ? { ...a, text: a.text + msg.chunk } : a
-              )
+              prev.map((a) => {
+                const nextChunk = a.nextChunk ?? 0;
+                const index = msg.index ?? nextChunk;
+                if (a.id !== msg.id || index < nextChunk) return a;
+                return { ...a, text: a.text + msg.chunk, nextChunk: index + 1 };
+              })
             );
             break;
           case "answer_done":
