@@ -3,10 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import AsyncIterator, Callable, Dict, List, Optional
+from collections.abc import AsyncIterator, Callable
 
 import httpx
-
 from config import AppConfig
 
 logger = logging.getLogger("openwing.llm")
@@ -62,10 +61,10 @@ def build_system_prompt(config: AppConfig) -> str:
 
 def build_messages(
     config: AppConfig,
-    transcript: List[Dict[str, str]],
+    transcript: list[dict[str, str]],
     explicit_question: str = "",
     has_image: bool = False,
-) -> List[Dict[str, str]]:
+) -> list[dict[str, str]]:
     """Build chat messages from recent transcript turns."""
     system_prompt = build_system_prompt(config)
     recent = transcript[-14:]
@@ -106,7 +105,7 @@ _OPENAI_COMPAT_BASE_URLS = {
 
 async def stream_answer(
     config: AppConfig,
-    transcript: List[Dict[str, str]],
+    transcript: list[dict[str, str]],
     explicit_question: str = "",
     timeout_s: float = 45.0,
     image_base64: str = "",
@@ -156,7 +155,7 @@ async def stream_answer(
 
 async def test_llm_connection(config: AppConfig) -> str:
     """Verify the configured LLM provider and API key with a short test prompt."""
-    chunks: List[str] = []
+    chunks: list[str] = []
     async for chunk in stream_answer(
         config,
         transcript=[],
@@ -172,7 +171,7 @@ async def test_llm_connection(config: AppConfig) -> str:
     return reply
 
 
-def _build_fallback_config(config: AppConfig) -> Optional[AppConfig]:
+def _build_fallback_config(config: AppConfig) -> AppConfig | None:
     """Return a copy of config targeting the fallback provider, or None if disabled/same."""
     if not config.auto_fallback or not config.fallback_provider:
         return None
@@ -199,16 +198,16 @@ def _build_fallback_config(config: AppConfig) -> Optional[AppConfig]:
 
 async def stream_answer_with_fallback(
     config: AppConfig,
-    transcript: List[Dict[str, str]],
+    transcript: list[dict[str, str]],
     explicit_question: str = "",
-    on_fallback: Optional[Callable[[str], None]] = None,
+    on_fallback: Callable[[str], None] | None = None,
     image_base64: str = "",
 ) -> AsyncIterator[str]:
     """Stream from primary provider, automatically failing over on quota/network errors."""
     emitted_any = False
 
     async def stream_nonempty(target: AppConfig) -> AsyncIterator[str]:
-        leading: Optional[List[str]] = []
+        leading: list[str] | None = []
         async for chunk in stream_answer(
             target, transcript, explicit_question, image_base64=image_base64
         ):
@@ -230,7 +229,7 @@ async def stream_answer_with_fallback(
     except (httpx.HTTPError, RuntimeError, ValueError) as primary_exc:
         fallback_cfg = _build_fallback_config(config)
         if fallback_cfg is None:
-            raise primary_exc
+            raise
 
         msg = (
             f"Primary ({config.llm_provider}) failed: {primary_exc}. "
@@ -246,7 +245,7 @@ async def stream_answer_with_fallback(
             yield chunk
 
 
-def _check_stream_error(data: Dict[str, object], provider: str) -> None:
+def _check_stream_error(data: dict[str, object], provider: str) -> None:
     error = data.get("error")
     if error is not None:
         message = error
@@ -257,7 +256,7 @@ def _check_stream_error(data: Dict[str, object], provider: str) -> None:
 
 async def _stream_ollama(
     config: AppConfig,
-    messages: List[Dict[str, str]],
+    messages: list[dict[str, str]],
     timeout_s: float,
     image_base64: str = "",
 ) -> AsyncIterator[str]:
@@ -272,31 +271,33 @@ async def _stream_ollama(
         "stream": True,
     }
 
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        async with client.stream("POST", url, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = await resp.aread()
-                raise RuntimeError(
-                    f"Ollama error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
-                )
-            async for line in resp.aiter_lines():
-                if not line:
-                    continue
-                data = json.loads(line)
-                _check_stream_error(data, "Ollama")
-                content = data.get("message", {}).get("content", "")
-                if content:
-                    yield content
-                if data.get("done") is True:
-                    return
-            raise RuntimeError("Ollama stream ended early without a completion marker")
+    async with (
+        httpx.AsyncClient(timeout=timeout_s) as client,
+        client.stream("POST", url, json=payload) as resp,
+    ):
+        if resp.status_code >= 400:
+            body = await resp.aread()
+            raise RuntimeError(
+                f"Ollama error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
+            )
+        async for line in resp.aiter_lines():
+            if not line:
+                continue
+            data = json.loads(line)
+            _check_stream_error(data, "Ollama")
+            content = data.get("message", {}).get("content", "")
+            if content:
+                yield content
+            if data.get("done") is True:
+                return
+        raise RuntimeError("Ollama stream ended early without a completion marker")
 
 
 async def _stream_openai_compatible(
     base_url: str,
     api_key: str,
     model: str,
-    messages: List[Dict[str, str]],
+    messages: list[dict[str, str]],
     timeout_s: float,
     image_base64: str = "",
 ) -> AsyncIterator[str]:
@@ -305,7 +306,7 @@ async def _stream_openai_compatible(
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    api_messages: List[Dict[str, object]] = [dict(m) for m in messages]
+    api_messages: list[dict[str, object]] = [dict(m) for m in messages]
     if image_base64 and api_messages:
         text_prompt = str(api_messages[-1].get("content", ""))
         api_messages[-1] = {
@@ -326,32 +327,34 @@ async def _stream_openai_compatible(
         "temperature": 0.4,
     }
 
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        async with client.stream("POST", url, headers=headers, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = await resp.aread()
-                raise RuntimeError(
-                    f"LLM API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
-                )
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                raw = line[len("data:") :].strip()
-                if raw == "[DONE]":
-                    break
-                data = json.loads(raw)
-                _check_stream_error(data, "LLM API")
-                choices = data.get("choices") or []
-                if choices:
-                    delta = choices[0].get("delta", {}).get("content", "")
-                    if delta:
-                        yield delta
+    async with (
+        httpx.AsyncClient(timeout=timeout_s) as client,
+        client.stream("POST", url, headers=headers, json=payload) as resp,
+    ):
+        if resp.status_code >= 400:
+            body = await resp.aread()
+            raise RuntimeError(
+                f"LLM API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
+            )
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            raw = line[len("data:") :].strip()
+            if raw == "[DONE]":
+                break
+            data = json.loads(raw)
+            _check_stream_error(data, "LLM API")
+            choices = data.get("choices") or []
+            if choices:
+                delta = choices[0].get("delta", {}).get("content", "")
+                if delta:
+                    yield delta
 
 
 async def _stream_gemini(
     config: AppConfig,
     api_key: str,
-    messages: List[Dict[str, str]],
+    messages: list[dict[str, str]],
     timeout_s: float,
     image_base64: str = "",
 ) -> AsyncIterator[str]:
@@ -368,7 +371,7 @@ async def _stream_gemini(
 
     system_text = messages[0]["content"]
     user_text = messages[1]["content"]
-    user_parts: List[Dict[str, object]] = [{"text": user_text}]
+    user_parts: list[dict[str, object]] = [{"text": user_text}]
     if image_base64:
         user_parts.append(
             {"inline_data": {"mime_type": "image/png", "data": image_base64}}
@@ -379,34 +382,36 @@ async def _stream_gemini(
         "generationConfig": {"temperature": 0.4},
     }
 
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        async with client.stream("POST", url, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = await resp.aread()
-                raise RuntimeError(
-                    f"Gemini API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
-                )
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                raw = line[len("data:") :].strip()
-                if not raw:
-                    continue
-                data = json.loads(raw)
-                _check_stream_error(data, "Gemini")
-                candidates = data.get("candidates") or []
-                if candidates:
-                    parts = candidates[0].get("content", {}).get("parts") or []
-                    for part in parts:
-                        text = part.get("text", "")
-                        if text:
-                            yield text
+    async with (
+        httpx.AsyncClient(timeout=timeout_s) as client,
+        client.stream("POST", url, json=payload) as resp,
+    ):
+        if resp.status_code >= 400:
+            body = await resp.aread()
+            raise RuntimeError(
+                f"Gemini API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
+            )
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            raw = line[len("data:") :].strip()
+            if not raw:
+                continue
+            data = json.loads(raw)
+            _check_stream_error(data, "Gemini")
+            candidates = data.get("candidates") or []
+            if candidates:
+                parts = candidates[0].get("content", {}).get("parts") or []
+                for part in parts:
+                    text = part.get("text", "")
+                    if text:
+                        yield text
 
 
 async def _stream_anthropic(
     config: AppConfig,
     api_key: str,
-    messages: List[Dict[str, str]],
+    messages: list[dict[str, str]],
     timeout_s: float,
     image_base64: str = "",
 ) -> AsyncIterator[str]:
@@ -447,24 +452,26 @@ async def _stream_anthropic(
         "stream": True,
     }
 
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        async with client.stream("POST", url, headers=headers, json=payload) as resp:
-            if resp.status_code >= 400:
-                body = await resp.aread()
-                raise RuntimeError(
-                    f"Anthropic API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
-                )
-            async for line in resp.aiter_lines():
-                if not line or not line.startswith("data:"):
-                    continue
-                raw = line[len("data:") :].strip()
-                if not raw:
-                    continue
-                data = json.loads(raw)
-                _check_stream_error(data, "Anthropic")
-                if data.get("type") == "content_block_delta":
-                    delta = data.get("delta") or {}
-                    if delta.get("type") == "text_delta":
-                        text = delta.get("text", "")
-                        if text:
-                            yield text
+    async with (
+        httpx.AsyncClient(timeout=timeout_s) as client,
+        client.stream("POST", url, headers=headers, json=payload) as resp,
+    ):
+        if resp.status_code >= 400:
+            body = await resp.aread()
+            raise RuntimeError(
+                f"Anthropic API error {resp.status_code}: {body.decode('utf-8', errors='replace')}"
+            )
+        async for line in resp.aiter_lines():
+            if not line or not line.startswith("data:"):
+                continue
+            raw = line[len("data:") :].strip()
+            if not raw:
+                continue
+            data = json.loads(raw)
+            _check_stream_error(data, "Anthropic")
+            if data.get("type") == "content_block_delta":
+                delta = data.get("delta") or {}
+                if delta.get("type") == "text_delta":
+                    text = delta.get("text", "")
+                    if text:
+                        yield text

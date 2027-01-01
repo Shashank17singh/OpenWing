@@ -3,11 +3,15 @@ import sys
 import threading
 from types import SimpleNamespace
 
+import audio_capture
 import numpy as np
 import pytest
-
-import audio_capture
-from audio_capture import AudioCaptureService, AudioDeviceInfo, SpeechSegmenter, resample_to_16k_mono
+from audio_capture import (
+    AudioCaptureService,
+    AudioDeviceInfo,
+    SpeechSegmenter,
+    resample_to_16k_mono,
+)
 
 
 def test_automatic_wasapi_selection_respects_default_devices(monkeypatch):

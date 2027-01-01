@@ -1,9 +1,8 @@
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
-import pytest
-
 import llm_engine
+import pytest
 from config import AppConfig
 from llm_engine import (
     build_messages,

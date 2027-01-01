@@ -5,17 +5,16 @@ import threading
 from copy import deepcopy
 from types import SimpleNamespace
 
+import audio_capture
+import llm_engine
 import numpy as np
 import pytest
 import pytest_asyncio
+import server
 import uvicorn
+from config import AppConfig
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
-
-import audio_capture
-import llm_engine
-import server
-from config import AppConfig
 from server import app
 from storage import load_config, load_session, save_session
 

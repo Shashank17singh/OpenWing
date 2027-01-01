@@ -5,8 +5,9 @@ import logging
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, List, Literal, Optional
+from typing import Literal
 
 import numpy as np
 
@@ -46,7 +47,7 @@ def resample_to_16k_mono(
         return data.astype(np.float32, copy=False)
 
     duration = len(data) / float(orig_sr)
-    target_len = max(1, int(round(duration * TARGET_SAMPLE_RATE)))
+    target_len = max(1, round(duration * TARGET_SAMPLE_RATE))
     old_idx = np.linspace(0.0, len(data) - 1, num=len(data), dtype=np.float64)
     new_idx = np.linspace(0.0, len(data) - 1, num=target_len, dtype=np.float64)
     return np.interp(new_idx, old_idx, data).astype(np.float32)
@@ -69,13 +70,13 @@ class SpeechSegmenter:
         self.min_speech_samples = int(sample_rate * min_speech_ms / 1000)
         self.max_samples = int(sample_rate * max_chunk_seconds)
 
-        self._buffer: List[np.ndarray] = []
+        self._buffer: list[np.ndarray] = []
         self._buffered_samples = 0
         self._speech_samples = 0
         self._trailing_silence = 0
         self._in_speech = False
 
-    def push(self, chunk: np.ndarray) -> Optional[np.ndarray]:
+    def push(self, chunk: np.ndarray) -> np.ndarray | None:
         """Push a 16 kHz mono float32 chunk; returns a completed utterance or None."""
         if chunk.size == 0:
             return None
@@ -104,13 +105,13 @@ class SpeechSegmenter:
 
         return None
 
-    def flush(self) -> Optional[np.ndarray]:
+    def flush(self) -> np.ndarray | None:
         """Force-flush any buffered speech."""
         if not self._in_speech:
             return None
         return self._flush()
 
-    def _flush(self) -> Optional[np.ndarray]:
+    def _flush(self) -> np.ndarray | None:
         if not self._buffer:
             self.reset()
             return None
@@ -132,9 +133,9 @@ class SpeechSegmenter:
         self._in_speech = False
 
 
-def list_audio_devices() -> List[AudioDeviceInfo]:
+def list_audio_devices() -> list[AudioDeviceInfo]:
     """List available loopback (system audio) and microphone devices."""
-    devices: List[AudioDeviceInfo] = []
+    devices: list[AudioDeviceInfo] = []
 
     if sys.platform == "win32":
         try:
@@ -174,7 +175,7 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
             if devices:
                 return devices
         except Exception as exc:
-            logger.warning("pyaudiowpatch enumeration failed, falling back: %s", exc)
+            logger.warning("pyaudiowpatch enumeration failed, falling back: %s", exc, exc_info=True)
 
     try:
         import sounddevice as sd  # type: ignore
@@ -198,7 +199,7 @@ def list_audio_devices() -> List[AudioDeviceInfo]:
                     )
                 )
     except Exception as exc:
-        logger.warning("sounddevice enumeration failed: %s", exc)
+        logger.warning("sounddevice enumeration failed: %s", exc, exc_info=True)
 
     return devices
 
@@ -210,21 +211,21 @@ class AudioCaptureService:
         self,
         loop: asyncio.AbstractEventLoop,
         on_segment: Callable[[str, np.ndarray], None],
-        on_error: Optional[Callable[[str], None]] = None,
+        on_error: Callable[[str], None] | None = None,
     ) -> None:
         self._loop = loop
         self._on_segment = on_segment
         self._on_error = on_error
         self._stop_event = threading.Event()
         self._capture_generation = 0
-        self._threads: List[threading.Thread] = []
+        self._threads: list[threading.Thread] = []
         self.running = False
 
     def start(
         self,
         source: str,
-        loopback_device_index: Optional[int],
-        mic_device_index: Optional[int],
+        loopback_device_index: int | None,
+        mic_device_index: int | None,
         vad_threshold: float,
         silence_duration_ms: int,
         min_speech_ms: int,
@@ -232,7 +233,7 @@ class AudioCaptureService:
     ) -> None:
         self.stop()
         devices = list_audio_devices()
-        inputs: List[tuple[AudioDeviceInfo, str]] = []
+        inputs: list[tuple[AudioDeviceInfo, str]] = []
 
         if source in ("loopback", "both"):
             dev = self._resolve_device(devices, loopback_device_index, want_loopback=True)
@@ -284,14 +285,14 @@ class AudioCaptureService:
                 await joined
                 raise
 
-    def _signal_stop(self) -> List[threading.Thread]:
+    def _signal_stop(self) -> list[threading.Thread]:
         self._stop_event.set()
         threads, self._threads = self._threads, []
         self.running = False
         return threads
 
     @staticmethod
-    def _join_threads(threads: List[threading.Thread]) -> None:
+    def _join_threads(threads: list[threading.Thread]) -> None:
         for thread in threads:
             thread.join(timeout=1.5)
 
@@ -307,10 +308,10 @@ class AudioCaptureService:
 
     @staticmethod
     def _resolve_device(
-        devices: List[AudioDeviceInfo],
-        preferred_index: Optional[int],
+        devices: list[AudioDeviceInfo],
+        preferred_index: int | None,
         want_loopback: bool,
-    ) -> Optional[AudioDeviceInfo]:
+    ) -> AudioDeviceInfo | None:
         matching = [device for device in devices if device.is_loopback == want_loopback]
         for device in matching:
             if device.index == preferred_index:
@@ -336,7 +337,7 @@ class AudioCaptureService:
         )
         generation = self._capture_generation
 
-        def emit(segment: Optional[np.ndarray]) -> None:
+        def emit(segment: np.ndarray | None) -> None:
             if segment is not None:
                 self._loop.call_soon_threadsafe(
                     self._deliver_segment, speaker, segment, generation, stop_event
@@ -359,7 +360,7 @@ class AudioCaptureService:
         except Exception as exc:
             if not stop_event.is_set():
                 message = f"Audio capture failed for {dev.name}: {exc}"
-                logger.error("%s", message)
+                logger.exception("%s", message)
                 self._loop.call_soon_threadsafe(self._capture_failed, stop_event, message)
         finally:
             if stop_event is self._stop_event and generation == self._capture_generation:

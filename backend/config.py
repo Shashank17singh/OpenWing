@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 import os
-from typing import Dict, Literal, Optional
-from pydantic import BaseModel, Field
+from typing import Literal
 
+from pydantic import BaseModel, Field
 
 AudioSource = Literal["loopback", "mic", "both"]
 LLMProvider = Literal[
     "ollama", "groq", "gemini", "openai", "anthropic", "openrouter", "openai_compatible"
 ]
 
-_ENV_KEY_MAP: Dict[str, tuple[str, ...]] = {
+_ENV_KEY_MAP: dict[str, tuple[str, ...]] = {
     "groq": ("OPENWING_GROQ_API_KEY", "GROQ_API_KEY"),
     "gemini": ("OPENWING_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "openai": ("OPENWING_OPENAI_API_KEY", "OPENAI_API_KEY"),
@@ -25,8 +25,8 @@ class AppConfig(BaseModel):
 
     # Audio & VAD
     audio_source: AudioSource = "loopback"
-    loopback_device_index: Optional[int] = None
-    mic_device_index: Optional[int] = None
+    loopback_device_index: int | None = None
+    mic_device_index: int | None = None
     vad_threshold: float = Field(default=0.012, ge=0.001, le=0.5)
     silence_duration_ms: int = Field(default=900, ge=250, le=5000)
     min_speech_ms: int = Field(default=450, ge=100, le=3000)
@@ -42,13 +42,13 @@ class AppConfig(BaseModel):
     llm_model: str = "llama3.2"
     llm_base_url: str = "http://localhost:11434"
     llm_api_key: str = ""
-    api_keys: Dict[str, str] = Field(default_factory=dict)
+    api_keys: dict[str, str] = Field(default_factory=dict)
     auto_answer: bool = True
     smart_question_filter: bool = True
 
     # Automatic Fallback (used if primary hits rate limit / quota / network error)
     auto_fallback: bool = True
-    fallback_provider: Optional[LLMProvider] = "ollama"
+    fallback_provider: LLMProvider | None = "ollama"
     fallback_model: str = "llama3.2"
     fallback_base_url: str = "http://localhost:11434"
 
@@ -57,7 +57,7 @@ class AppConfig(BaseModel):
     job_description: str = ""
     custom_instructions: str = ""
 
-    def resolve_api_key(self, provider: Optional[str] = None) -> str:
+    def resolve_api_key(self, provider: str | None = None) -> str:
         """Resolve the API key for a provider from per-provider map, legacy field, or env."""
         target = provider or self.llm_provider
         key = (self.api_keys.get(target) or "").strip()

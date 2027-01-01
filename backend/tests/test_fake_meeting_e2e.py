@@ -1,12 +1,12 @@
 import base64
 import time
-import numpy as np
 
 import llm_engine
+import numpy as np
 import server
 from audio_capture import SpeechSegmenter, resample_to_16k_mono
-from server import app
 from fastapi.testclient import TestClient
+from server import app
 
 
 def test_fake_meeting_end_to_end(monkeypatch):

@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from config import AppConfig
 
@@ -35,7 +35,7 @@ def load_config() -> AppConfig:
     try:
         data = json.loads(cfg_file.read_text(encoding="utf-8"))
         return AppConfig.model_validate(data)
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         logger.warning("Failed to load config from %s: %s", cfg_file, exc)
         return AppConfig()
 
@@ -47,7 +47,7 @@ def save_config(cfg: AppConfig) -> Path:
     return cfg_file
 
 
-def _write_json_atomically(path: Path, payload: Dict[str, Any]) -> None:
+def _write_json_atomically(path: Path, payload: dict[str, Any]) -> None:
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -61,7 +61,7 @@ def _write_json_atomically(path: Path, payload: Dict[str, Any]) -> None:
             temp_path.unlink(missing_ok=True)
 
 
-def load_session() -> Dict[str, List[Dict[str, Any]]]:
+def load_session() -> dict[str, list[dict[str, Any]]]:
     """Load the latest saved transcript and answers from disk."""
     session_file = get_data_dir() / "latest_session.json"
     if not session_file.exists():
@@ -72,13 +72,13 @@ def load_session() -> Dict[str, List[Dict[str, Any]]]:
             "transcript": list(data.get("transcript", [])),
             "answers": list(data.get("answers", [])),
         }
-    except Exception as exc:
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("Failed to load session from %s: %s", session_file, exc)
         return {"transcript": [], "answers": []}
 
 
 def save_session(
-    transcript: List[Dict[str, Any]], answers: List[Dict[str, Any]]
+    transcript: list[dict[str, Any]], answers: list[dict[str, Any]]
 ) -> Path:
     """Persist the current transcript and answers to disk."""
     session_file = get_data_dir() / "latest_session.json"

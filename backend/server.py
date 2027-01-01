@@ -10,21 +10,21 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from typing import Any, Dict, List, Optional
+from typing import Any
 
+import httpx
 import numpy as np
 from anyio import CancelScope
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-
 from audio_capture import AudioCaptureService, list_audio_devices
 from config import AppConfig
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
 from llm_engine import (
     looks_like_question_or_prompt,
     stream_answer_with_fallback,
     test_llm_connection,
 )
+from pydantic import BaseModel
 from storage import get_data_dir, load_config, load_session, save_config, save_session
 from transcriber import WhisperTranscriber
 
@@ -52,18 +52,18 @@ class AppState:
             model_name=self.config.whisper_model,
             device=self.config.whisper_device,
         )
-        self.preview_transcriber: Optional[WhisperTranscriber] = None
+        self.preview_transcriber: WhisperTranscriber | None = None
         saved_session = load_session()
-        self.transcript: List[Dict[str, Any]] = saved_session["transcript"]
-        self.answers: List[Dict[str, Any]] = saved_session["answers"]
-        self.clients: Dict[WebSocket, tuple[asyncio.Queue, asyncio.Task]] = {}
-        self.capture: Optional[AudioCaptureService] = None
-        self.segment_queue: Optional[asyncio.Queue] = None
+        self.transcript: list[dict[str, Any]] = saved_session["transcript"]
+        self.answers: list[dict[str, Any]] = saved_session["answers"]
+        self.clients: dict[WebSocket, tuple[asyncio.Queue, asyncio.Task]] = {}
+        self.capture: AudioCaptureService | None = None
+        self.segment_queue: asyncio.Queue | None = None
         self.audio_backlog_warned = False
-        self.capture_warmup_task: Optional[asyncio.Task] = None
-        self.worker_task: Optional[asyncio.Task] = None
-        self.answer_task: Optional[asyncio.Task] = None
-        self.active_answer: Optional[Dict[str, Any]] = None
+        self.capture_warmup_task: asyncio.Task | None = None
+        self.worker_task: asyncio.Task | None = None
+        self.answer_task: asyncio.Task | None = None
+        self.active_answer: dict[str, Any] | None = None
         self.answer_lock = asyncio.Lock()
         self.config_lock = asyncio.Lock()
         self.capture_lock = asyncio.Lock()
@@ -71,10 +71,10 @@ class AppState:
         self.listening: bool = False
         self.listening_revision = 0
 
-    async def broadcast(self, event: Dict[str, Any]) -> None:
+    async def broadcast(self, event: dict[str, Any]) -> None:
         self.enqueue_event(event)
 
-    def enqueue_event(self, event: Dict[str, Any]) -> None:
+    def enqueue_event(self, event: dict[str, Any]) -> None:
         for ws, (outgoing, sender) in list(self.clients.items()):
             try:
                 outgoing.put_nowait(event)
@@ -119,9 +119,12 @@ async def _transcription_worker() -> None:
                 save_session(state.transcript, state.answers)
                 await state.broadcast({"type": "transcript", "entry": entry})
 
-            if state.config.auto_answer and speaker == "Interviewer":
-                if not state.config.smart_question_filter or looks_like_question_or_prompt(text):
-                    await trigger_answer(transcript_generation=generation)
+            if (
+                state.config.auto_answer
+                and speaker == "Interviewer"
+                and (not state.config.smart_question_filter or looks_like_question_or_prompt(text))
+            ):
+                await trigger_answer(transcript_generation=generation)
         except Exception as exc:
             logger.exception("Transcription error")
             await state.broadcast({"type": "error", "message": str(exc)})
@@ -143,7 +146,7 @@ async def trigger_answer(
     explicit_question: str = "",
     image_base64: str = "",
     *,
-    transcript_generation: Optional[int] = None,
+    transcript_generation: int | None = None,
 ) -> None:
     async def _run() -> None:
         answer_id = str(uuid.uuid4())[:8]
@@ -251,14 +254,14 @@ app.add_middleware(
 _AUTH_TOKEN = os.getenv("OPENWING_TOKEN", "").strip()
 
 
-def require_token(x_openwing_token: Optional[str] = Header(default=None)) -> None:
+def require_token(x_openwing_token: str | None = Header(default=None)) -> None:
     """Enforce per-session token when OPENWING_TOKEN is configured."""
     if _AUTH_TOKEN and not secrets.compare_digest(x_openwing_token or "", _AUTH_TOKEN):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
 @app.get("/health")
-async def health() -> Dict[str, Any]:
+async def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "listening": state.listening,
@@ -268,7 +271,7 @@ async def health() -> Dict[str, Any]:
 
 
 @app.get("/audio/devices", dependencies=[Depends(require_token)])
-async def audio_devices() -> Dict[str, Any]:
+async def audio_devices() -> dict[str, Any]:
     devices = [asdict(d) for d in list_audio_devices()]
     return {"devices": devices}
 
@@ -279,7 +282,7 @@ async def get_config() -> AppConfig:
 
 
 @app.post("/config", dependencies=[Depends(require_token)])
-async def update_config(new_config: AppConfig) -> Dict[str, Any]:
+async def update_config(new_config: AppConfig) -> dict[str, Any]:
     async with state.config_lock:
         await asyncio.to_thread(save_config, new_config)
         preview = state.preview_transcriber
@@ -306,13 +309,13 @@ async def update_config(new_config: AppConfig) -> Dict[str, Any]:
 
 
 @app.post("/start", dependencies=[Depends(require_token)])
-async def start_listening() -> Dict[str, Any]:
+async def start_listening() -> dict[str, Any]:
     state.listening_revision += 1
     async with state.capture_lock:
         return await _start_capture()
 
 
-async def _start_capture() -> Dict[str, Any]:
+async def _start_capture() -> dict[str, Any]:
     if state.capture is None:
         raise RuntimeError("Audio capture service not initialized")
     try:
@@ -332,6 +335,7 @@ async def _start_capture() -> Dict[str, Any]:
         await state.broadcast({"type": "status", "listening": True})
         return {"listening": True}
     except Exception as exc:
+        logger.exception("Failed to start audio capture")
         state.listening = False
         await state.broadcast({"type": "status", "listening": False})
         await state.broadcast({"type": "error", "message": str(exc)})
@@ -339,12 +343,12 @@ async def _start_capture() -> Dict[str, Any]:
 
 
 @app.post("/stop", dependencies=[Depends(require_token)])
-async def stop_listening() -> Dict[str, Any]:
+async def stop_listening() -> dict[str, Any]:
     state.listening_revision += 1
     return await _stop_capture()
 
 
-async def _stop_capture() -> Dict[str, Any]:
+async def _stop_capture() -> dict[str, Any]:
     async with state.capture_lock:
         await _stop_capture_locked()
         return {"listening": False}
@@ -382,7 +386,7 @@ async def _warmup_capture(transcriber: WhisperTranscriber) -> None:
 
 
 @app.post("/answer", dependencies=[Depends(require_token)])
-async def manual_answer(req: AnswerRequest) -> Dict[str, Any]:
+async def manual_answer(req: AnswerRequest) -> dict[str, Any]:
     await trigger_answer(
         explicit_question=req.question, image_base64=req.image_base64
     )
@@ -390,7 +394,7 @@ async def manual_answer(req: AnswerRequest) -> Dict[str, Any]:
 
 
 @app.post("/clear", dependencies=[Depends(require_token)])
-async def clear_transcript() -> Dict[str, Any]:
+async def clear_transcript() -> dict[str, Any]:
     async with state.answer_lock:
         await _cancel_answer()
         state.transcript_generation += 1
@@ -409,24 +413,22 @@ async def clear_transcript() -> Dict[str, Any]:
 
 
 @app.get("/storage/info", dependencies=[Depends(require_token)])
-async def storage_info() -> Dict[str, str]:
+async def storage_info() -> dict[str, str]:
     return {"data_dir": str(get_data_dir())}
 
 
 @app.post("/llm/test", dependencies=[Depends(require_token)])
-async def test_llm(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
+async def test_llm(cfg: AppConfig | None = None) -> dict[str, Any]:
     target = cfg or state.config
     try:
         reply = await test_llm_connection(target)
         return {"ok": True, "reply": reply}
-    except Exception as exc:
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}
 
 
 @app.get("/llm/ollama-models", dependencies=[Depends(require_token)])
-async def list_ollama_models(base_url: str = "http://localhost:11434") -> Dict[str, Any]:
-    import httpx
-
+async def list_ollama_models(base_url: str = "http://localhost:11434") -> dict[str, Any]:
     url = f"{base_url.rstrip('/')}/api/tags"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -442,12 +444,12 @@ async def list_ollama_models(base_url: str = "http://localhost:11434") -> Dict[s
                 if m.get("name")
             ]
             return {"ok": True, "models": models}
-    except Exception as exc:
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
         return {"ok": False, "models": [], "error": str(exc)}
 
 
 @app.post("/stt/warmup", dependencies=[Depends(require_token)])
-async def warmup_stt(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
+async def warmup_stt(cfg: AppConfig | None = None) -> dict[str, Any]:
     async with state.config_lock:
         try:
             requested = cfg or state.config
@@ -464,12 +466,12 @@ async def warmup_stt(cfg: Optional[AppConfig] = None) -> Dict[str, Any]:
             if target is not active:
                 state.preview_transcriber = target
             return {"ok": True, "model": target.model_name}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - native model loaders raise vendor-specific errors
             return {"ok": False, "error": str(exc)}
 
 
 @app.post("/context/parse-pdf", dependencies=[Depends(require_token)])
-async def parse_resume_pdf(req: PdfParseRequest) -> Dict[str, Any]:
+async def parse_resume_pdf(req: PdfParseRequest) -> dict[str, Any]:
     try:
         raw_b64 = req.pdf_base64.split(",", 1)[-1]
         pdf_bytes = base64.b64decode(raw_b64)
@@ -481,19 +483,19 @@ async def parse_resume_pdf(req: PdfParseRequest) -> Dict[str, Any]:
         pages = [page.extract_text() or "" for page in reader.pages]
         text = "\n\n".join(p.strip() for p in pages if p.strip())
         return {"ok": True, "text": text}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - malformed PDFs can raise parser-specific errors
         return {"ok": False, "error": str(exc)}
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(
-    ws: WebSocket, token: Optional[str] = Query(default=None)
+    ws: WebSocket, token: str | None = Query(default=None)
 ) -> None:
     if _AUTH_TOKEN and not secrets.compare_digest(token or "", _AUTH_TOKEN):
         await ws.close(code=1008)
         return
     await ws.accept()
-    outgoing: asyncio.Queue[Dict[str, Any]] = asyncio.Queue(maxsize=128)
+    outgoing: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
     answers = list(state.answers)
     if state.active_answer is not None and not any(
         answer.get("id") == state.active_answer["id"] for answer in answers

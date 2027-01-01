@@ -1,5 +1,4 @@
 import pytest
-
 import storage
 from config import AppConfig
 
