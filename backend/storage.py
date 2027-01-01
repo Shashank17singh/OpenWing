@@ -35,8 +35,7 @@ def load_config() -> AppConfig:
     try:
         data = json.loads(cfg_file.read_text(encoding="utf-8"))
         return AppConfig.model_validate(data)
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Storage operation failed", exc_info=True)
+    except (OSError, ValueError) as exc:
         logger.warning("Failed to load config from %s: %s", cfg_file, exc)
         return AppConfig()
 
@@ -73,8 +72,7 @@ def load_session() -> dict[str, list[dict[str, Any]]]:
             "transcript": list(data.get("transcript", [])),
             "answers": list(data.get("answers", [])),
         }
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Storage operation failed", exc_info=True)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
         logger.warning("Failed to load session from %s: %s", session_file, exc)
         return {"transcript": [], "answers": []}
 

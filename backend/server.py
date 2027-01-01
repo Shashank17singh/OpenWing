@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from typing import Any
 
+import httpx
 import numpy as np
 from anyio import CancelScope
 from audio_capture import AudioCaptureService, list_audio_devices
@@ -118,8 +119,10 @@ async def _transcription_worker() -> None:
                 save_session(state.transcript, state.answers)
                 await state.broadcast({"type": "transcript", "entry": entry})
 
-            if state.config.auto_answer and speaker == "Interviewer" and (
-                not state.config.smart_question_filter or looks_like_question_or_prompt(text)
+            if (
+                state.config.auto_answer
+                and speaker == "Interviewer"
+                and (not state.config.smart_question_filter or looks_like_question_or_prompt(text))
             ):
                 await trigger_answer(transcript_generation=generation)
         except Exception as exc:
@@ -332,7 +335,7 @@ async def _start_capture() -> dict[str, Any]:
         await state.broadcast({"type": "status", "listening": True})
         return {"listening": True}
     except Exception as exc:
-        logging.getLogger(__name__).debug("Server operation failed", exc_info=True)
+        logger.exception("Failed to start audio capture")
         state.listening = False
         await state.broadcast({"type": "status", "listening": False})
         await state.broadcast({"type": "error", "message": str(exc)})
@@ -420,15 +423,12 @@ async def test_llm(cfg: AppConfig | None = None) -> dict[str, Any]:
     try:
         reply = await test_llm_connection(target)
         return {"ok": True, "reply": reply}
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Server operation failed", exc_info=True)
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         return {"ok": False, "error": str(exc)}
 
 
 @app.get("/llm/ollama-models", dependencies=[Depends(require_token)])
 async def list_ollama_models(base_url: str = "http://localhost:11434") -> dict[str, Any]:
-    import httpx
-
     url = f"{base_url.rstrip('/')}/api/tags"
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -444,8 +444,7 @@ async def list_ollama_models(base_url: str = "http://localhost:11434") -> dict[s
                 if m.get("name")
             ]
             return {"ok": True, "models": models}
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Server operation failed", exc_info=True)
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
         return {"ok": False, "models": [], "error": str(exc)}
 
 
@@ -467,8 +466,7 @@ async def warmup_stt(cfg: AppConfig | None = None) -> dict[str, Any]:
             if target is not active:
                 state.preview_transcriber = target
             return {"ok": True, "model": target.model_name}
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Server operation failed", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 - native model loaders raise vendor-specific errors
             return {"ok": False, "error": str(exc)}
 
 
@@ -485,8 +483,7 @@ async def parse_resume_pdf(req: PdfParseRequest) -> dict[str, Any]:
         pages = [page.extract_text() or "" for page in reader.pages]
         text = "\n\n".join(p.strip() for p in pages if p.strip())
         return {"ok": True, "text": text}
-    except Exception as exc:
-        logging.getLogger(__name__).debug("Server operation failed", exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - malformed PDFs can raise parser-specific errors
         return {"ok": False, "error": str(exc)}
 
 

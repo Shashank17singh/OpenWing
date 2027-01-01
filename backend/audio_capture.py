@@ -175,8 +175,7 @@ def list_audio_devices() -> list[AudioDeviceInfo]:
             if devices:
                 return devices
         except Exception as exc:
-            logging.getLogger(__name__).debug("Audio capture operation failed", exc_info=True)
-            logger.warning("pyaudiowpatch enumeration failed, falling back: %s", exc)
+            logger.warning("pyaudiowpatch enumeration failed, falling back: %s", exc, exc_info=True)
 
     try:
         import sounddevice as sd  # type: ignore
@@ -200,8 +199,7 @@ def list_audio_devices() -> list[AudioDeviceInfo]:
                     )
                 )
     except Exception as exc:
-        logging.getLogger(__name__).debug("Audio capture operation failed", exc_info=True)
-        logger.warning("sounddevice enumeration failed: %s", exc)
+        logger.warning("sounddevice enumeration failed: %s", exc, exc_info=True)
 
     return devices
 
@@ -360,10 +358,9 @@ class AudioCaptureService:
             else:
                 self._capture_sounddevice(dev, push, stop_event)
         except Exception as exc:
-            logging.getLogger(__name__).debug("Audio capture operation failed", exc_info=True)
             if not stop_event.is_set():
                 message = f"Audio capture failed for {dev.name}: {exc}"
-                logger.error("%s", message)
+                logger.exception("%s", message)
                 self._loop.call_soon_threadsafe(self._capture_failed, stop_event, message)
         finally:
             if stop_event is self._stop_event and generation == self._capture_generation:
